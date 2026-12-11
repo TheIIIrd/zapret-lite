@@ -124,8 +124,8 @@ zapret-lite restart             re   перезапустить службу
 требует сети:
 
 ```sh
-sudo zapret-lite rollback       # к предыдущему
-zapret-lite generations         # посмотреть все
+sudo zapret-lite rollback            # к предыдущему
+zapret-lite generations              # посмотреть все
 sudo zapret-lite rollback <имя>      # к конкретному
 ```
 

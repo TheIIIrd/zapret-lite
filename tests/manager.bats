@@ -1006,21 +1006,38 @@ PY
 }
 
 
-@test "doctor проверяет, подключён ли nfqws2 к очереди" {
-	# Сама проверка недостижима из префикса: она требует настоящей
-	# службы и файла /proc, читаемого только root. Логика покрыта
-	# модульными тестами (zl_queue_attached), здесь - что doctor её
-	# действительно вызывает и различает все три исхода.
-	local d
-	d=$(sed -n '/^cmd_doctor()/,/^}/p' "$REPO/bin/zapret-lite")
-	printf '%s' "$d" | grep -q 'zl_queue_attached' \
-		|| { echo "doctor не вызывает zl_queue_attached"; return 1; }
-	printf '%s' "$d" | grep -q 'подключён к очереди' \
-		|| { echo "нет сообщения об успехе"; return 1; }
-	printf '%s' "$d" | grep -q 'никто не подключён' \
-		|| { echo "нет сообщения об отказе"; return 1; }
-	printf '%s' "$d" | grep -q 'проверяется от root' \
-		|| { echo "не различает случай, когда узнать нельзя"; return 1; }
+@test "doctor выводит полный отчёт при любом результате проверки очереди" {
+	# Keep the fixture paths, but simulate an active service and NFQUEUE outcomes.
+	cat >>"$ZL_LIB/common.sh" <<'EOF'
+ZL_PREFIX=
+zl_systemd_ok() { return 0; }
+systemctl() { return 0; }
+nft() { echo 'queue num 300 bypass'; }
+zl_queue_attached() { return "$TEST_QUEUE_STATUS"; }
+id() { [ "$1" = -u ] && echo "$TEST_UID"; }
+stat() {
+	if [ "$1" = -c ] && [ "$2" = %U ]; then
+		echo root
+	else
+		command stat "$@"
+	fi
+}
+EOF
+	TEST_QUEUE_STATUS=0 TEST_UID=0 run zl doctor
+	[ "$status" -eq 0 ]
+	[[ "$output" == *"подключён к очереди 300"* && "$output" == *"--- Итог"* ]]
+
+	TEST_QUEUE_STATUS=1 TEST_UID=0 run zl doctor
+	[ "$status" -eq 1 ]
+	[[ "$output" == *"никто не подключён"* && "$output" == *"--- Итог"* ]]
+
+	TEST_QUEUE_STATUS=2 TEST_UID=0 run zl doctor
+	[ "$status" -eq 1 ]
+	[[ "$output" == *"не удалось прочитать /proc/net/netfilter/nfnetlink_queue"* && "$output" == *"--- Итог"* ]]
+
+	TEST_QUEUE_STATUS=2 TEST_UID=1000 run zl doctor
+	[ "$status" -eq 0 ]
+	[[ "$output" == *"Запустите sudo zapret-lite doctor"* && "$output" == *"--- Итог"* ]]
 }
 
 # --- экспериментальный автоперезапуск ---------------------------------

@@ -458,7 +458,7 @@ d_warn() { printf '  [ ! ] %s\n' "$*"; DOCTOR_WARN=$((DOCTOR_WARN + 1)); }
 d_bad()  { printf '  [ - ] %s\n' "$*"; DOCTOR_FAIL=$((DOCTOR_FAIL + 1)); }
 
 cmd_doctor() {
-	local gen strat fw n missing bin out mode p dis6 want virt iface i qnum
+	local gen strat fw n missing bin out mode p dis6 want virt iface i qnum queue_status
 
 	printf '\n--- Окружение\n'
 	if [ -n "$ZL_PREFIX" ]; then
@@ -700,13 +700,20 @@ cmd_doctor() {
 			. "$ZL_ZAPRET_DIR/config" 2>/dev/null
 			printf '%s' "${QNUM:-300}"
 		)
-		zl_queue_attached "$qnum"
-		case $? in
+		queue_status=0
+		zl_queue_attached "$qnum" || queue_status=$?
+		case "$queue_status" in
 			0) d_ok "nfqws2 подключён к очереди $qnum" ;;
 			1) d_bad "к очереди $qnum никто не подключён:
         правила заворачивают трафик, а забирать его некому.
         Смотрите: journalctl -u zapret2 -n 50" ;;
-			*) d_ok "состояние очереди проверяется от root" ;;
+			*)
+				if [ "$(id -u)" = 0 ]; then
+					d_bad "не удалось прочитать /proc/net/netfilter/nfnetlink_queue"
+				else
+					d_warn "состояние очереди проверяется от root. Запустите sudo zapret-lite doctor."
+				fi
+				;;
 		esac
 	fi
 
