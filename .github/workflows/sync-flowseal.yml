@@ -37,6 +37,10 @@ permissions:
 env:
   TARGET_BRANCH: ${{ inputs.target || 'unstable' }}
 
+concurrency:
+  group: flowseal-${{ inputs.target || 'unstable' }}
+  cancel-in-progress: false
+
 jobs:
   sync:
     if: >
@@ -46,7 +50,7 @@ jobs:
     outputs:
       changed: ${{ steps.upstream.outputs.changed }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
         with:
           ref: ${{ env.TARGET_BRANCH }}
 
@@ -82,18 +86,30 @@ jobs:
             --output /tmp/rel.zip
           unzip -q /tmp/rel.zip -d /tmp/rel
           # В архиве один каталог верхнего уровня.
-          inner=$(find /tmp/rel -mindepth 1 -maxdepth 1 -type d | head -1)
+          roots=(/tmp/rel/*)
+          [[ ${#roots[@]} == 1 && -d "${roots[0]}" ]] || exit 1
+          inner=${roots[0]}
+          [[ "$inner" =~ ^/tmp/rel/[a-zA-Z0-9_.-]+$ ]] || exit 1
           echo "RELEASE_DIR=$inner" >> "$GITHUB_ENV"
 
       - name: Пересобрать vendor и стратегии
         if: steps.upstream.outputs.changed == 'true'
         run: |
+          stage=$(mktemp -d)
           ZVER=$(sed -n 's/^zapret_version=//p' vendor/zapret/zapret.lock)
-          python3 tools/vendor-sync.py "$RELEASE_DIR" vendor \
-            --version "${{ steps.upstream.outputs.tag }}" \
-            --zapret-version "$ZVER"
-          rm -f strategies/*.conf
-          python3 tools/import-strategies.py "$RELEASE_DIR" strategies
+          python3 tools/vendor-sync.py "$RELEASE_DIR" "$stage/vendor" \
+            --version "${{ steps.upstream.outputs.tag }}" --zapret-version "$ZVER"
+          python3 tools/import-strategies.py "$RELEASE_DIR" "$stage/strategies"
+          (cd "$stage/vendor/flowseal" && sha256sum -c MANIFEST.sha256)
+          mv vendor/flowseal "$stage/old-vendor"
+          mv strategies "$stage/old-strategies"
+          mv "$stage/vendor/flowseal" vendor/
+          mv "$stage/strategies" .
+          sudo apt-get update -qq
+          sudo apt-get install -y nftables
+          sh tools/build-package.sh /tmp/pkg
+          ZL_PREFIX=/tmp/zlroot sh /tmp/pkg/install.sh
+          sh tests/check-strategies.sh /tmp/zlroot
 
       - name: Сводка изменений для описания PR
         if: steps.upstream.outputs.changed == 'true'
@@ -112,14 +128,14 @@ jobs:
             git status --porcelain vendor/ | sed 's/^/    /' || true
             echo
             echo '> Проверьте изменения перед мержем. CI подтверждает, что'
-            echo '> стратегии разбираются движком nfqws и что ссылки на'
+            echo '> стратегии разбираются движком nfqws2 и что ссылки на'
             echo '> файлы не битые, но не проверяет, что обход работает.'
             echo PR_EOF
           } >> "$GITHUB_OUTPUT"
 
       - name: Открыть Pull Request
         if: steps.upstream.outputs.changed == 'true'
-        uses: peter-evans/create-pull-request@v6
+        uses: peter-evans/create-pull-request@v8
         with:
           base: ${{ env.TARGET_BRANCH }}
           branch: sync/flowseal-${{ steps.upstream.outputs.tag }}
@@ -138,29 +154,34 @@ jobs:
     needs: sync
     if: >
       always() &&
-      needs.sync.result != 'failure' &&
-      needs.sync.outputs.changed != 'true' &&
+      needs.sync.result != 'cancelled' &&
+      (needs.sync.result == 'failure' || needs.sync.outputs.changed != 'true') &&
       (github.event_name == 'schedule' ||
        inputs.what == 'lists' || inputs.what == 'both')
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
         with:
           ref: ${{ env.TARGET_BRANCH }}
 
       - name: Обновить ipset-all и хостлисты из main
         run: |
-          base=https://raw.githubusercontent.com/Flowseal/zapret-discord-youtube/main
+          commit=$(git ls-remote https://github.com/Flowseal/zapret-discord-youtube.git refs/heads/main | cut -f1)
+          [[ "$commit" =~ ^[0-9a-f]{40}$ ]] || exit 1
+          base=https://raw.githubusercontent.com/Flowseal/zapret-discord-youtube/$commit
           tmp=$(mktemp -d)
           # ipset-service.txt - тот же файл, что в релизе лежит как
           # ipset-all.txt.backup, но обновляется независимо от релизов.
           curl -sS --fail --max-time 60 \
             "$base/.service/ipset-service.txt" \
-            -o vendor/flowseal/lists/ipset-all.full.txt
+            -o "$tmp/ipset-all.full.txt"
           for f in list-general.txt list-google.txt list-exclude.txt \
                    ipset-exclude.txt; do
-            curl -sS --fail --max-time 60 "$base/lists/$f" -o "$tmp/$f" \
-              && cp "$tmp/$f" "vendor/flowseal/lists/$f"
+            curl -sS --fail --max-time 60 "$base/lists/$f" -o "$tmp/$f"
+          done
+          for f in "$tmp"/*.txt; do
+            test -s "$f"
+            sed 's/\r$//' "$f" > "vendor/flowseal/lists/${f##*/}"
           done
           # Манифест пересчитывается: он и есть то, что проверяет установщик.
           cd vendor/flowseal
@@ -169,7 +190,7 @@ jobs:
           mv ../m.tmp MANIFEST.sha256
 
       - name: Открыть Pull Request
-        uses: peter-evans/create-pull-request@v6
+        uses: peter-evans/create-pull-request@v8
         with:
           base: ${{ env.TARGET_BRANCH }}
           branch: sync/flowseal-lists

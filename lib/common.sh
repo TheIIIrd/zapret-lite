@@ -1,10 +1,10 @@
 #!/bin/sh
 # shellcheck disable=SC3043  # 'local' не в POSIX, но есть в dash/ash/bash;
-#                              апстримный zapret использует его повсеместно
+#                              апстримный zapret2 использует его повсеместно
 # Общие функции zapret-lite.
 
 ZL_PREFIX="${ZL_PREFIX:-}"
-ZL_ZAPRET_DIR="$ZL_PREFIX/opt/zapret"
+ZL_ZAPRET_DIR="$ZL_PREFIX/opt/zapret2"
 ZL_BASE="$ZL_PREFIX/opt/zapret-lite"
 ZL_ETC="$ZL_PREFIX/etc/zapret-lite"
 # shellcheck disable=SC2034  # используется установщиком и менеджером
@@ -17,7 +17,7 @@ ZL_CURRENT="$ZL_BASE/current"
 ZL_PREVIOUS="$ZL_BASE/previous"
 ZL_SHIM_HASH_FILE="$ZL_BASE/.config.sha256"
 # shellcheck disable=SC2034  # используется деинсталлятором
-# Метка, что /opt/zapret поставили мы. Без неё чужую установку не сносим.
+# Метка, что /opt/zapret2 поставили мы. Без неё чужую установку не сносим.
 ZL_OWNED_MARKER="$ZL_ZAPRET_DIR/.zapret-lite-owned"
 
 # Сколько поколений держим. Меньше трёх смысла нет: текущее, для отката
@@ -92,7 +92,7 @@ zl_verify_manifest() {
 	# Список исключений обязан совпадать со SKIP_DIRS в
 	# tools/make-package-manifest.py, причём и по глубине: там пропуск
 	# работает на любом уровне вложенности, значит и здесь тоже.
-	# Когда правила разошлись, файлы zapret/.github/* попали в проверку,
+	# Когда правила разошлись, файлы zapret2/.github/* попали в проверку,
 	# но не в манифест, и установка обрывалась на "лишних файлах".
 	( cd "$dir" && find . -type f \
 	    ! -path '*/.git/*' ! -path '*/.github/*' ! -path '*/tests/*' \
@@ -152,26 +152,28 @@ zl_detect_arch() {
 	esac
 }
 
-zl_detect_fwtype() {
-	# Запрос к nft требует прав: от обычного пользователя "nft list
-	# tables" всегда неудачен, и проверка "установлен ли nft" по нему
-	# давала бы неверное "не найдены ни nft, ни iptables". Поэтому
-	# опрашиваем ядро только от root, иначе судим по наличию команды.
-	if [ "$(id -u)" = 0 ]; then
-		if zl_have nft && nft list tables >/dev/null 2>&1; then
-			echo nftables
-			return 0
-		fi
-	elif zl_have nft; then
-		echo nftables
-		return 0
-	fi
-	if zl_have iptables; then
-		echo iptables
-	else
-		echo ""
-	fi
+# Read simple FWTYPE overrides without executing user shell code during preflight.
+zl_local_fwtype() {
+	[ -r "$ZL_ETC/local.conf" ] || return 0
+	sed -nE "s/^[[:space:]]*(export[[:space:]]+)?FWTYPE=['\"]?(iptables|nftables)['\"]?([[:space:]]+#.*)?[[:space:]]*$/\\2/p" "$ZL_ETC/local.conf" | tail -n 1
 }
+
+# Run the pinned engine's selector in isolation, just as its init script does.
+zl_detect_fwtype() (
+	set +eu
+	base=${1:-$ZL_ZAPRET_DIR}/common
+	[ -r "$base/base.sh" ] && [ -r "$base/fwtype.sh" ] || return 1
+	# shellcheck disable=SC1091
+	. "$base/base.sh"
+	# shellcheck disable=SC1091
+	. "$base/fwtype.sh"
+	FWTYPE=
+	linux_fwtype
+	case "$FWTYPE" in
+		nftables|iptables) printf '%s\n' "$FWTYPE" ;;
+		*) return 1 ;;
+	esac
+)
 
 # Доступен ли выбранный тип firewall на этой машине.
 #
@@ -229,7 +231,7 @@ zl_install_hint() {
 # Меняет переключатель, влияющий на СОСТАВ правил firewall.
 #
 # Обычный restart здесь не годится: ExecStop читает конфиг заново, уже с
-# новым значением, и zapret снимает не те правила, что ставил. Старые
+# новым значением, и zapret2 снимает не те правила, что ставил. Старые
 # остаются висеть, а снять их нечем - каталог к тому времени описывает
 # другую конфигурацию.
 #
@@ -245,9 +247,9 @@ zl_switch_state() {
 
 	[ -r "$file" ] && read -r old <"$file"
 
-	if zl_manage_systemd && systemctl is-active --quiet zapret 2>/dev/null; then
+	if zl_manage_systemd && systemctl is-active --quiet zapret2 2>/dev/null; then
 		was_active=1
-		systemctl stop zapret \
+		systemctl stop zapret2 \
 			|| zl_die "не удалось остановить службу; значение не изменено"
 	fi
 
@@ -259,8 +261,8 @@ zl_switch_state() {
 	# Намеренная остановка и запуск не должны копиться в счётчике
 	# аварийных перезапусков: иначе несколько переключений подряд
 	# упираются в start-limit-hit, хотя ничего не ломалось.
-	systemctl reset-failed zapret >/dev/null 2>&1 || true
-	if systemctl start zapret; then
+	systemctl reset-failed zapret2 >/dev/null 2>&1 || true
+	if systemctl start zapret2; then
 		return 0
 	fi
 
@@ -272,15 +274,15 @@ zl_switch_state() {
 	if [ -n "$old" ]; then
 		printf '%s\n' "$old" >"$file"
 		chmod 0644 "$file"
-		systemctl reset-failed zapret >/dev/null 2>&1 || true
-		if systemctl start zapret; then
+		systemctl reset-failed zapret2 >/dev/null 2>&1 || true
+		if systemctl start zapret2; then
 			zl_error "значение возвращено к '$old', служба работает."
 		else
 			zl_error "возврат к '$old' тоже не помог."
-			zl_error "Смотрите: journalctl -u zapret -n 50"
+			zl_error "Смотрите: journalctl -u zapret2 -n 50"
 		fi
 	else
-		zl_error "Смотрите: journalctl -u zapret -n 50"
+		zl_error "Смотрите: journalctl -u zapret2 -n 50"
 	fi
 	return 1
 }
@@ -323,7 +325,7 @@ zl_virt_breaks_bypass() {
 # очередь пуста.
 #
 # Второй аргумент нужен тестам: без него функцию можно было бы проверить
-# только на живой системе с работающим nfqws.
+# только на живой системе с работающим nfqws2.
 zl_queue_attached() {
 	# $1 - номер очереди, $2 - файл (по умолчанию системный)
 	local num="$1" file="${2:-/proc/net/netfilter/nfnetlink_queue}" q
@@ -397,10 +399,10 @@ zl_generation_id() {
 	# $1 - каталог комплекта
 	local fs zp
 	fs=$(zl_lock_get "$1/vendor/flowseal/flowseal.lock" flowseal_version) || fs=
-	# Релизный комплект кладёт lock рядом с деревом zapret. При ручной
+	# Релизный комплект кладёт lock рядом с деревом zapret2. При ручной
 	# сборке его там нет, но в репозитории он есть всегда - иначе имя
 	# поколения получалось бы "zapret-unknown".
-	zp=$(zl_lock_get "$1/zapret/zapret.lock" zapret_version) \
+	zp=$(zl_lock_get "$1/zapret2/zapret.lock" zapret_version) \
 		|| zp=$(zl_lock_get "$1/vendor/zapret/zapret.lock" zapret_version) \
 		|| zp=
 	printf '%s_flowseal-%s_zapret-%s\n' \
@@ -487,7 +489,7 @@ zl_apply_ipset_mode() {
 		mode=loaded
 	fi
 
-	# Запись атомарная. nfqws перечитывает список по mtime (ipset.c:193)
+	# Запись атомарная. nfqws2 перечитывает список по mtime (ipset.c:193)
 	# и вполне может прочитать файл на середине записи полумегабайта.
 	tmp="$dst.tmp.$$"
 	case "$mode" in

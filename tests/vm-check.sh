@@ -9,12 +9,11 @@
 #
 #   sudo ./tests/vm-check.sh /путь/к/распакованному/комплекту
 #
-# Скрипт СТАВИТ И УДАЛЯЕТ zapret по-настоящему. Делайте снимок ВМ заранее.
+# Скрипт СТАВИТ И УДАЛЯЕТ zapret2 по-настоящему. Делайте снимок ВМ заранее.
 
 set -eu
 
 PKG="${1:-}"
-WORK=/tmp/zapret-lite-check
 PASS=0
 FAIL=0
 SKIP=0
@@ -28,12 +27,15 @@ step() { printf '\n=== %s\n' "$*"; }
 [ -f "$PKG/install.sh" ] || { echo "в $PKG нет install.sh" >&2; exit 1; }
 [ "$(id -u)" = 0 ] || { echo "нужен root" >&2; exit 1; }
 
-printf 'Скрипт установит и удалит zapret на этой машине.\n'
+printf 'Скрипт установит и удалит zapret2 на этой машине.\n'
 printf 'Снимок ВМ сделан? Продолжить [y/N]: '
 read -r answer
 case "$answer" in y|Y|yes|да) ;; *) echo "отменено"; exit 0 ;; esac
 
-mkdir -p "$WORK"
+for path in /opt/zapret /opt/zapret2 /opt/zapret-lite /etc/zapret-lite /usr/local/bin/zapret-lite; do
+	[ ! -e "$path" ] || { echo "Для теста нужна чистая ВМ. Найден $path" >&2; exit 1; }
+done
+WORK=$(mktemp -d /tmp/zapret-lite-check.XXXXXXXX)
 
 # =====================================================================
 step "Окружение"
@@ -104,35 +106,35 @@ grep -q 'комплект цел' "$WORK/install.log" \
 [ -x /usr/local/bin/zapret-lite ] \
 	&& ok "менеджер установлен" || bad "нет /usr/local/bin/zapret-lite"
 
-[ -x /opt/zapret/nfq/nfqws ] \
-	&& ok "nfqws на месте: $(/opt/zapret/nfq/nfqws --version 2>&1 | head -1)" \
-	|| bad "нет исполняемого /opt/zapret/nfq/nfqws"
+[ -x /opt/zapret2/nfq2/nfqws2 ] \
+	&& ok "nfqws2 на месте: $(/opt/zapret2/nfq2/nfqws2 --version 2>&1 | head -1)" \
+	|| bad "нет исполняемого /opt/zapret2/nfq2/nfqws2"
 
 # =====================================================================
 step "Служба"
 # =====================================================================
 
-if systemctl is-active --quiet zapret; then
+if systemctl is-active --quiet zapret2; then
 	ok "служба активна"
 else
 	bad "служба не активна"
-	journalctl -u zapret -n 20 --no-pager | sed 's/^/      /'
+	journalctl -u zapret2 -n 20 --no-pager | sed 's/^/      /'
 fi
 
-systemctl is-enabled --quiet zapret \
+systemctl is-enabled --quiet zapret2 \
 	&& ok "автозапуск включён" || bad "автозапуск не включён"
 
 # Drop-in должен применяться, иначе наши настройки просто не действуют.
-if systemctl show zapret -p Restart --value | grep -q 'on-failure\|always'; then
-	ok "drop-in применён (Restart=$(systemctl show zapret -p Restart --value))"
+if systemctl show zapret2 -p Restart --value | grep -q 'on-failure\|always'; then
+	ok "drop-in применён (Restart=$(systemctl show zapret2 -p Restart --value))"
 else
-	bad "drop-in не применился: Restart=$(systemctl show zapret -p Restart --value)"
+	bad "drop-in не применился: Restart=$(systemctl show zapret2 -p Restart --value)"
 fi
 
-if pgrep -x nfqws >/dev/null 2>&1; then
-	ok "процесс nfqws запущен ($(pgrep -cx nfqws) шт.)"
+if pgrep -x nfqws2 >/dev/null 2>&1; then
+	ok "процесс nfqws2 запущен ($(pgrep -cx nfqws2) шт.)"
 else
-	bad "процесс nfqws не найден"
+	bad "процесс nfqws2 не найден"
 fi
 
 if systemctl is-active --quiet zapret-lite-check-update.timer; then
@@ -148,14 +150,14 @@ step "Правила firewall появились"
 iptables-save >"$WORK/ipt.during" 2>/dev/null || : >"$WORK/ipt.during"
 nft list ruleset >"$WORK/nft.during" 2>/dev/null || : >"$WORK/nft.during"
 
-# nftables печатает правило как "queue flags bypass to 200", а
-# iptables - как "NFQUEUE num 200 bypass". Искать надо оба варианта:
+# nftables печатает правило как "queue flags bypass to 300", а
+# iptables - как "NFQUEUE num 300 bypass". Искать надо оба варианта:
 # первая версия проверки давала ложную тревогу на работающей системе.
 if grep -qiE 'queue (flags [a-z,]+ )?to [0-9]+|NFQUEUE' \
      "$WORK/ipt.during" "$WORK/nft.during" 2>/dev/null; then
 	ok "правила с NFQUEUE появились"
 else
-	bad "правил с NFQUEUE не видно - трафик до nfqws не доходит"
+	bad "правил с NFQUEUE не видно - трафик до nfqws2 не доходит"
 fi
 
 # =====================================================================
@@ -181,7 +183,7 @@ first=$(zapret-lite list | sed -n '2s/^[* ]*//p')
 if [ -n "$first" ]; then
 	if zapret-lite use "$first" >"$WORK/use.log" 2>&1; then
 		ok "переключение на '$first' прошло"
-		systemctl is-active --quiet zapret \
+		systemctl is-active --quiet zapret2 \
 			&& ok "служба пережила смену стратегии" \
 			|| bad "служба не поднялась после смены стратегии"
 	else
@@ -195,13 +197,13 @@ fi
 step "Переключатели без перезапуска"
 # =====================================================================
 
-before_pid=$(pgrep -x nfqws | head -1 || true)
+before_pid=$(pgrep -x nfqws2 | head -1 || true)
 zapret-lite ipset none >/dev/null 2>&1 || bad "ipset none не сработал"
-after_pid=$(pgrep -x nfqws | head -1 || true)
+after_pid=$(pgrep -x nfqws2 | head -1 || true)
 if [ -n "$before_pid" ] && [ "$before_pid" = "$after_pid" ]; then
-	ok "смена режима ipset не перезапустила nfqws (как и задумано)"
+	ok "смена режима ipset не перезапустила nfqws2 (как и задумано)"
 else
-	skip "PID nfqws изменился или не определён"
+	skip "PID nfqws2 изменился или не определён"
 fi
 zapret-lite ipset loaded >/dev/null 2>&1 || bad "возврат ipset loaded не сработал"
 
@@ -236,13 +238,13 @@ for pair in ipt:iptables ipt6:ip6tables nft:nftables; do
 	fi
 done
 
-if nft list table inet zapret >/dev/null 2>&1; then
-	bad "таблица inet zapret осталась после удаления"
+if nft list table inet zapret2 >/dev/null 2>&1; then
+	bad "таблица inet zapret2 осталась после удаления"
 else
-	ok "таблица inet zapret удалена"
+	ok "таблица inet zapret2 удалена"
 fi
 
-[ -d /opt/zapret ]      && bad "/opt/zapret не удалён"      || ok "/opt/zapret удалён"
+[ -d /opt/zapret2 ]      && bad "/opt/zapret2 не удалён"      || ok "/opt/zapret2 удалён"
 [ -d /opt/zapret-lite ] && bad "/opt/zapret-lite не удалён" || ok "/opt/zapret-lite удалён"
 [ -d /etc/zapret-lite ] && ok "/etc/zapret-lite сохранён (это правильно)" \
                         || bad "/etc/zapret-lite удалён без --purge"

@@ -1,4 +1,4 @@
-# Этот файл создан zapret-lite и заменяет /opt/zapret/config.
+# Этот файл создан zapret-lite и заменяет /opt/zapret2/config.
 #
 # Не редактируйте его: при следующей операции zapret-lite он будет
 # перезаписан. Установщик запоминает sha256 этого файла и откажется
@@ -8,8 +8,8 @@
 # последним и перекрывает и умолчания, и выбранную стратегию.
 #
 # Порядок слоёв:
-#   1. base.conf   - константы zapret-lite и умолчания zapret
-#   2. стратегия   - NFQWS_OPT и NFQWS_PORTS_*, сгенерировано из flowseal
+#   1. base.conf   - константы zapret-lite и умолчания zapret2
+#   2. стратегия   - NFQWS2_OPT и NFQWS2_PORTS_*, сгенерировано из flowseal
 #   3. local.conf  - ваши правки, последнее слово
 #
 # Слои 1 и 2 читаются из текущего поколения (@ZL_BASE@/current).
@@ -23,7 +23,7 @@ if [ -r @ZL_BASE@/current/config/base.conf ]; then
 else
 	echo "zapret-lite: нет текущего поколения," \
 	     "переустановите или откатитесь: zapret-lite rollback" >&2
-	NFQWS_ENABLE=0
+	NFQWS2_ENABLE=0
 	return 0 2>/dev/null || exit 0
 fi
 
@@ -48,7 +48,7 @@ if [ -n "$ZAPRET_LITE_STRATEGY" ] &&
 else
 	echo "zapret-lite: стратегия '$ZAPRET_LITE_STRATEGY' недоступна" \
 	     "в текущем поколении. Выберите: zapret-lite use <имя>" >&2
-	NFQWS_ENABLE=0
+	NFQWS2_ENABLE=0
 fi
 
 if [ -r @ZL_ETC@/local.conf ]; then

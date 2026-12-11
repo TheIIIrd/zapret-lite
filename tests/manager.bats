@@ -13,27 +13,27 @@ setup() {
 # --- защита ручных правок ---------------------------------------------
 
 @test "правленый config не перезаписывается без --force" {
-	echo "# моя правка" >>"$ZL_PREFIX/opt/zapret/config"
+	echo "# моя правка" >>"$ZL_PREFIX/opt/zapret2/config"
 	run install_pkg "$PKG"
 	[ "$status" -ne 0 ]
 	[[ "$output" == *"изменён вручную"* ]]
 	# Правка обязана уцелеть: отказ не должен ничего терять.
-	run grep -c "моя правка" "$ZL_PREFIX/opt/zapret/config"
+	run grep -c "моя правка" "$ZL_PREFIX/opt/zapret2/config"
 	[ "$output" = "1" ]
 }
 
 @test "--force сохраняет копию правленого config" {
-	echo "# моя правка" >>"$ZL_PREFIX/opt/zapret/config"
+	echo "# моя правка" >>"$ZL_PREFIX/opt/zapret2/config"
 	run install_pkg "$PKG" --force
 	[ "$status" -eq 0 ]
-	[ -f "$ZL_PREFIX/opt/zapret/config.zapret-lite-backup" ]
-	run grep -c "моя правка" "$ZL_PREFIX/opt/zapret/config.zapret-lite-backup"
+	[ -f "$ZL_PREFIX/opt/zapret2/config.zapret-lite-backup" ]
+	run grep -c "моя правка" "$ZL_PREFIX/opt/zapret2/config.zapret-lite-backup"
 	[ "$output" = "1" ]
 }
 
 @test "local.conf перекрывает стратегию" {
-	echo 'NFQWS_PORTS_TCP="1234"' >>"$ZL_PREFIX/etc/zapret-lite/local.conf"
-	run load_config 'echo "P=$NFQWS_PORTS_TCP"'
+	echo 'NFQWS2_PORTS_TCP="1234"' >>"$ZL_PREFIX/etc/zapret-lite/local.conf"
+	run load_config 'echo "P=$NFQWS2_PORTS_TCP"'
 	[[ "$output" == *"P=1234"* ]]
 }
 
@@ -41,7 +41,7 @@ setup() {
 
 @test "обход каталогов через имя стратегии не проходит" {
 	printf '../../etc/passwd\n' >"$ZL_PREFIX/etc/zapret-lite/strategy"
-	run load_config 'echo "E=$NFQWS_ENABLE"'
+	run load_config 'echo "E=$NFQWS2_ENABLE"'
 	[[ "$output" == *"E=0"* ]]
 	[[ "$output" == *"недопустимое имя"* ]]
 }
@@ -62,22 +62,22 @@ setup() {
 	run zl use general-alt11
 	[ "$status" -eq 0 ]
 	[ "$(cat "$ZL_PREFIX/etc/zapret-lite/strategy")" = "general-alt11" ]
-	run load_config 'echo "$NFQWS_PORTS_TCP"'
+	run load_config 'echo "$NFQWS2_PORTS_TCP"'
 	[[ "$output" == *"2053"* ]]
 }
 
 # --- переключатели ----------------------------------------------------
 
 @test "game-filter подставляет порты в конфиг" {
-	run load_config 'echo "$NFQWS_PORTS_UDP"'
+	run load_config 'echo "$NFQWS2_PORTS_UDP"'
 	[[ "$output" == *",12"* ]]
 
 	zl game-filter all
-	run load_config 'echo "$NFQWS_PORTS_UDP"'
+	run load_config 'echo "$NFQWS2_PORTS_UDP"'
 	[[ "$output" == *"1024-65535"* ]]
 
 	zl game-filter disabled
-	run load_config 'echo "T=$NFQWS_PORTS_TCP U=$NFQWS_PORTS_UDP"'
+	run load_config 'echo "T=$NFQWS2_PORTS_TCP U=$NFQWS2_PORTS_UDP"'
 	[[ "$output" == *"T=80,443,2053,2083,2087,2096,8443,12"* ]]
 	[[ "$output" == *"U=443,19294-19344,50000-50100,12"* ]]
 }
@@ -119,7 +119,7 @@ setup() {
 
 @test "битый файл режима не роняет загрузку конфига" {
 	printf 'мусор\n' >"$ZL_PREFIX/etc/zapret-lite/game-filter"
-	run load_config 'echo "T=$NFQWS_PORTS_TCP"'
+	run load_config 'echo "T=$NFQWS2_PORTS_TCP"'
 	# Откат на выключенный фильтр, а не падение.
 	[[ "$output" == *",12"* ]]
 	[[ "$output" == *"неизвестный режим"* ]]
@@ -131,7 +131,7 @@ setup() {
 	run zl doctor
 	[[ "$output" == *"манифест поколения сходится"* ]]
 	[[ "$output" == *"все файлы, на которые ссылается стратегия, существуют"* ]]
-	[[ "$output" == *"nfqws --dry-run: опции корректны"* ]]
+	[[ "$output" == *"nfqws2 --dry-run: опции корректны"* ]]
 	[[ "$output" != *"НЕ сходится"* ]]
 }
 
@@ -149,7 +149,7 @@ setup() {
 }
 
 @test "doctor замечает правленый config" {
-	echo "# правка" >>"$ZL_PREFIX/opt/zapret/config"
+	echo "# правка" >>"$ZL_PREFIX/opt/zapret2/config"
 	run zl doctor
 	[[ "$output" == *"изменён вручную"* ]]
 }
@@ -204,8 +204,8 @@ setup() {
 @test "удаление сносит наше, но сохраняет /etc" {
 	( cd "$PKG" && sh uninstall.sh >/dev/null )
 	[ ! -d "$ZL_PREFIX/opt/zapret-lite" ]
-	[ ! -d "$ZL_PREFIX/opt/zapret" ]
-	[ ! -f "$ZL_PREFIX/etc/systemd/system/zapret.service" ]
+	[ ! -d "$ZL_PREFIX/opt/zapret2" ]
+	[ ! -f "$ZL_PREFIX/etc/systemd/system/zapret2.service" ]
 	[ ! -f "$ZL_PREFIX/usr/local/bin/zapret-lite" ]
 	[ -d "$ZL_PREFIX/etc/zapret-lite" ]
 }
@@ -227,27 +227,27 @@ setup() {
 
 # --- проверки, добавленные после аудита -------------------------------
 
-@test "чужой /opt/zapret не удаляется деинсталлятором" {
-	# Имитируем zapret, поставленный пользователем самостоятельно.
-	rm -f "$ZL_PREFIX/opt/zapret/.zapret-lite-owned"
+@test "чужой /opt/zapret2 не удаляется деинсталлятором" {
+	# Имитируем zapret2, поставленный пользователем самостоятельно.
+	rm -f "$ZL_PREFIX/opt/zapret2/.zapret-lite-owned"
 	run sh -c "cd '$PKG' && sh uninstall.sh"
 	[ "$status" -eq 0 ]
-	[ -d "$ZL_PREFIX/opt/zapret" ]
+	[ -d "$ZL_PREFIX/opt/zapret2" ]
 	[[ "$output" == *"оставлен"* ]]
 	# Наше при этом должно быть снесено.
 	[ ! -d "$ZL_PREFIX/opt/zapret-lite" ]
 }
 
-@test "свой /opt/zapret удаляется" {
-	[ -f "$ZL_PREFIX/opt/zapret/.zapret-lite-owned" ]
+@test "свой /opt/zapret2 удаляется" {
+	[ -f "$ZL_PREFIX/opt/zapret2/.zapret-lite-owned" ]
 	( cd "$PKG" && sh uninstall.sh >/dev/null )
-	[ ! -d "$ZL_PREFIX/opt/zapret" ]
+	[ ! -d "$ZL_PREFIX/opt/zapret2" ]
 }
 
 @test "правленый config останавливает установку до изменений" {
 	local gen_before
 	gen_before=$(readlink -f "$ZL_PREFIX/opt/zapret-lite/current")
-	echo "# правка" >>"$ZL_PREFIX/opt/zapret/config"
+	echo "# правка" >>"$ZL_PREFIX/opt/zapret2/config"
 	run install_pkg "$PKG"
 	[ "$status" -ne 0 ]
 	# Ничего не должно было поменяться: ни поколение, ни выбор стратегии.
@@ -286,21 +286,22 @@ setup() {
 	[[ "$output" == *"манифест поколения сходится"* ]]
 }
 
-@test "doctor находит nfqws там, где его оставляет install_bin.sh" {
-	# Путь nfq/nfqws, а не binaries/<арх>: install_bin.sh симлинкует
+@test "doctor находит nfqws2 там, где его оставляет install_bin.sh" {
+	# Путь nfq2/nfqws2, а не binaries/<арх>: install_bin.sh симлинкует
 	# выбранный бинарник именно туда, и оттуда его берёт init-скрипт.
-	[ -x "$ZL_PREFIX/opt/zapret/nfq/nfqws" ]
+	[ -x "$ZL_PREFIX/opt/zapret2/nfq2/nfqws2" ]
 	run zl doctor
-	[[ "$output" == *"nfqws: v"* ]]
+	[[ "$output" == *"nfqws2: v"* ]]
 }
 
 @test "установка падает, если бинарник не установился" {
 	local pkg="$BATS_TEST_TMPDIR/pkg-nobin"
 	cp -r "$PKG" "$pkg"
-	# install_bin.sh отрабатывает, но nfq/nfqws не появляется.
-	printf '#!/bin/sh\nexit 0\n' >"$pkg/zapret/install_bin.sh"
-	chmod +x "$pkg/zapret/install_bin.sh"
-	rm -rf "$ZL_PREFIX/opt/zapret"
+	# install_bin.sh отрабатывает, но nfq2/nfqws2 не появляется.
+	printf '#!/bin/sh\nexit 0\n' >"$pkg/zapret2/install_bin.sh"
+	chmod +x "$pkg/zapret2/install_bin.sh"
+	rm -f "$ZL_PREFIX/opt/zapret2/nfq2/nfqws2"
+	python3 "$REPO/tools/make-package-manifest.py" "$pkg" >/dev/null
 	run install_pkg "$pkg" --strategy general
 	[ "$status" -ne 0 ]
 	[[ "$output" == *"не нашёл бинарник"* ]]
@@ -309,10 +310,10 @@ setup() {
 @test "комплект без каталога binaries отвергается" {
 	local pkg="$BATS_TEST_TMPDIR/pkg-empty"
 	cp -r "$PKG" "$pkg"
-	rm -rf "$pkg/zapret/binaries"
+	rm -rf "$pkg/zapret2/binaries"
 	run install_pkg "$pkg" --strategy general
 	[ "$status" -ne 0 ]
-	[[ "$output" == *"нет бинарников zapret"* ]]
+	[[ "$output" == *"нет бинарников zapret2"* ]]
 }
 
 @test "ссылка на пустую переменную в local.conf не обманывает doctor" {
@@ -320,7 +321,7 @@ setup() {
 	# рапортовала бы успех, ничего не проверив.
 	# Имя переменной обязано быть валидным идентификатором, иначе это
 	# синтаксическая ошибка, а не обращение к пустой переменной.
-	echo 'NFQWS_OPT="$NFQWS_OPT --comment=$UNSET_ON_PURPOSE"' \
+	echo 'NFQWS2_OPT="$NFQWS2_OPT --comment=$UNSET_ON_PURPOSE"' \
 		>>"$ZL_PREFIX/etc/zapret-lite/local.conf"
 	run zl doctor
 	[[ "$output" == *"все файлы"* || "$output" == *"не найдено файлов"* ]]
@@ -335,7 +336,7 @@ setup() {
 	local pkg="$BATS_TEST_TMPDIR/pkg-tamper"
 	cp -r "$PKG" "$pkg"
 	python3 "$REPO/tools/make-package-manifest.py" "$pkg" >/dev/null
-	echo 'NFQWS_OPT="$NFQWS_OPT --comment=pwned"' >>"$pkg/strategies/general.conf"
+	echo 'NFQWS2_OPT="$NFQWS2_OPT --comment=pwned"' >>"$pkg/strategies/general.conf"
 	run install_pkg "$pkg" --strategy general
 	[ "$status" -ne 0 ]
 	[[ "$output" == *"strategies/general.conf: FAILED"* ]]
@@ -345,7 +346,7 @@ setup() {
 	local pkg="$BATS_TEST_TMPDIR/pkg-extra"
 	cp -r "$PKG" "$pkg"
 	python3 "$REPO/tools/make-package-manifest.py" "$pkg" >/dev/null
-	printf 'NFQWS_ENABLE=1\n' >"$pkg/strategies/evil.conf"
+	printf 'NFQWS2_ENABLE=1\n' >"$pkg/strategies/evil.conf"
 	run install_pkg "$pkg" --strategy general
 	[ "$status" -ne 0 ]
 	[[ "$output" == *"лишний файл в комплекте: strategies/evil.conf"* ]]
@@ -370,10 +371,13 @@ setup() {
 	[[ "$output" == *"комплект цел"* ]]
 }
 
-@test "установка без манифеста предупреждает, но работает" {
-	run install_pkg "$PKG" --strategy general
-	[ "$status" -eq 0 ]
-	[[ "$output" == *"не проверен на целостность"* ]]
+@test "без манифеста установка и dry-run завершаются ошибкой" {
+	rm "$PKG/MANIFEST.sha256"
+	for flag in --dry-run --force; do
+		run install_pkg "$PKG" "$flag"
+		[ "$status" -ne 0 ]
+		[[ "$output" == *"Нет MANIFEST.sha256"* ]]
+	done
 }
 
 @test "установка чинит права на унаследованном /etc" {
@@ -384,8 +388,8 @@ setup() {
 	[ "$(stat -c '%a' "$ZL_PREFIX/etc/zapret-lite/local.conf")" = "644" ]
 }
 
-@test "имя поколения берёт версию zapret из репозитория, если её нет рядом" {
-	# Комплект релиза кладёт zapret.lock рядом с деревом zapret; при
+@test "имя поколения берёт версию zapret2 из репозитория, если её нет рядом" {
+	# Комплект релиза кладёт zapret.lock рядом с деревом zapret2; при
 	# ручной сборке его там нет. Без запасного пути получалось имя вида
 	# "..._zapret-unknown".
 	local gen
@@ -460,13 +464,9 @@ setup() {
 	[[ "$output" == *"обработка IPv6 включена"* ]]
 }
 
-@test "переменные tpws заданы, хотя tpws не используется" {
-	# common/base.sh:423 читает TPWS_PORTS безусловно, ещё до проверки
-	# TPWS_ENABLE.
-	run load_config 'echo "E=$TPWS_ENABLE P=$TPWS_PORTS S=$TPPORT_SOCKS"'
-	[[ "$output" == *"E=0"* ]]
-	[[ "$output" == *"P=80,443"* ]]
-	[[ "$output" == *"S=987"* ]]
+@test "лимиты пакетов соответствуют zapret2" {
+	run load_config 'echo "$NFQWS2_TCP_PKT_OUT $NFQWS2_TCP_PKT_IN $NFQWS2_UDP_PKT_OUT $NFQWS2_UDP_PKT_IN"'
+	[ "$output" = "20 10 5 3" ]
 }
 
 @test "ipv6 переключается и попадает в конфиг" {
@@ -525,7 +525,7 @@ setup() {
 
 @test "шим отвергает имя стратегии с недопустимыми символами" {
 	printf 'foo/bar\n' >"$ZL_PREFIX/etc/zapret-lite/strategy"
-	run load_config 'echo "E=$NFQWS_ENABLE"'
+	run load_config 'echo "E=$NFQWS2_ENABLE"'
 	[[ "$output" == *"E=0"* ]]
 	[[ "$output" == *"недопустимое имя"* ]]
 }
@@ -533,7 +533,7 @@ setup() {
 @test "game-filter all подставляет диапазон и в TCP, и в UDP" {
 	# Мутация, ломавшая только TCP, раньше проходила незамеченной.
 	zl game-filter all
-	run load_config 'echo "T=$NFQWS_PORTS_TCP U=$NFQWS_PORTS_UDP"'
+	run load_config 'echo "T=$NFQWS2_PORTS_TCP U=$NFQWS2_PORTS_UDP"'
 	[[ "$output" == *"T=80,443,2053,2083,2087,2096,8443,1024-65535"* ]]
 	[[ "$output" == *"U=443,19294-19344,50000-50100,1024-65535"* ]]
 }
@@ -561,10 +561,10 @@ setup() {
 	[[ "$output" == *"манифест поколения сходится"* ]]
 }
 
-@test "doctor действительно вызывает nfqws --dry-run" {
+@test "doctor действительно вызывает nfqws2 --dry-run" {
 	# Подменяем бинарник на всегда отказывающий: doctor обязан это
 	# заметить, а не отрапортовать успех.
-	local nf="$ZL_PREFIX/opt/zapret/nfq/nfqws"
+	local nf="$ZL_PREFIX/opt/zapret2/nfq2/nfqws2"
 	rm -f "$nf"
 	printf '#!/bin/sh\ncase "$1" in --version) echo v0; exit 0 ;; esac\nexit 1\n' >"$nf"
 	chmod +x "$nf"
@@ -586,11 +586,12 @@ s = open(p).read()
 i = s.index('# 7. Активная стратегия и конфиг')
 open(p, 'w').write(s[:i] + 'zl_die "СБОЙ (имитация)"\n\n' + s[i:])
 PY
+	python3 "$REPO/tools/make-package-manifest.py" "$pkg" >/dev/null
 	run install_pkg "$pkg"
 	[ "$status" -ne 0 ]
 	# Прежнее поколение остаётся текущим, конфиг остаётся рабочим.
 	[ "$(readlink -f "$ZL_PREFIX/opt/zapret-lite/current")" = "$before" ]
-	run load_config 'echo "E=$NFQWS_ENABLE"'
+	run load_config 'echo "E=$NFQWS2_ENABLE"'
 	[[ "$output" == *"E=1"* ]]
 	# И никакого мусора от незавершённой сборки.
 	run find "$ZL_PREFIX/opt/zapret-lite/versions" -maxdepth 1 \
@@ -609,6 +610,7 @@ s = open(p).read()
 i = s.index('# 8. Юнит systemd')
 open(p, 'w').write(s[:i] + 'zl_die "СБОЙ (имитация)"\n\n' + s[i:])
 PY
+	python3 "$REPO/tools/make-package-manifest.py" "$pkg" >/dev/null
 	# В префиксе служба не останавливается (systemd не задействуется),
 	# поэтому предупреждения о неработающем обходе быть не должно.
 	run install_pkg "$pkg"
@@ -794,7 +796,7 @@ PY
 
 @test "переключатели, меняющие состав правил, идут через zl_switch_state" {
 	# Обычный restart здесь опасен: ExecStop читает конфиг заново, уже с
-	# новым значением, и zapret снимает не те правила, что ставил.
+	# новым значением, и zapret2 снимает не те правила, что ставил.
 	# Так уже случилось с fwtype и так же вело бы себя выключение IPv6
 	# в режиме iptables.
 	local mgr="$REPO/bin/zapret-lite" fn
@@ -817,7 +819,7 @@ PY
 }
 
 @test "отказ по зависимостям firewall происходит до изменений в системе" {
-	# Раньше проверка стояла после остановки службы, копирования zapret
+	# Раньше проверка стояла после остановки службы, копирования zapret2
 	# и сборки поколения: установщик отказывал, оставив систему без
 	# работающего обхода.
 	local nosys="$BATS_TEST_TMPDIR/nodeps" p c fresh
@@ -867,6 +869,7 @@ PY
 	run install_pkg "$PKG" --strategy general --fwtype iptables
 	[ "$status" -eq 0 ]
 	[[ "$output" == *"firewall: iptables (задан явно)"* ]]
+	[[ "$output" == *"Firewall       : iptables (задан явно)"* ]]
 	[[ "$output" != *"firewall: nftables"* ]]
 }
 
@@ -893,8 +896,8 @@ PY
 	[[ "$output" == *"Игровой фильтр: disabled"* ]]
 }
 
-@test "drop-in перезапускает службу при падении nfqws" {
-	# Проверено вживую: pkill -x nfqws опустошает cgroup, и юнит
+@test "drop-in перезапускает службу при падении nfqws2" {
+	# Проверено вживую: pkill -x nfqws2 опустошает cgroup, и юнит
 	# Type=forking без главного PID завершается как "Deactivated
 	# successfully". Restart=on-failure на успешное завершение не
 	# реагирует, и обход тихо переставал работать.
@@ -943,7 +946,7 @@ PY
 @test "установщик сбрасывает счётчик аварий перед запуском" {
 	# Служба могла остаться в failed от прежних попыток, и установка
 	# споткнулась бы на ровном месте.
-	grep -q 'reset-failed zapret' "$REPO/install.sh"
+	grep -q 'reset-failed zapret2' "$REPO/install.sh"
 }
 
 # --- короткие формы команд --------------------------------------------
@@ -1003,21 +1006,38 @@ PY
 }
 
 
-@test "doctor проверяет, подключён ли nfqws к очереди" {
-	# Сама проверка недостижима из префикса: она требует настоящей
-	# службы и файла /proc, читаемого только root. Логика покрыта
-	# модульными тестами (zl_queue_attached), здесь - что doctor её
-	# действительно вызывает и различает все три исхода.
-	local d
-	d=$(sed -n '/^cmd_doctor()/,/^}/p' "$REPO/bin/zapret-lite")
-	printf '%s' "$d" | grep -q 'zl_queue_attached' \
-		|| { echo "doctor не вызывает zl_queue_attached"; return 1; }
-	printf '%s' "$d" | grep -q 'подключён к очереди' \
-		|| { echo "нет сообщения об успехе"; return 1; }
-	printf '%s' "$d" | grep -q 'никто не подключён' \
-		|| { echo "нет сообщения об отказе"; return 1; }
-	printf '%s' "$d" | grep -q 'проверяется от root' \
-		|| { echo "не различает случай, когда узнать нельзя"; return 1; }
+@test "doctor выводит полный отчёт при любом результате проверки очереди" {
+	# Keep the fixture paths, but simulate an active service and NFQUEUE outcomes.
+	cat >>"$ZL_LIB/common.sh" <<'EOF'
+ZL_PREFIX=
+zl_systemd_ok() { return 0; }
+systemctl() { return 0; }
+nft() { echo 'queue num 300 bypass'; }
+zl_queue_attached() { return "$TEST_QUEUE_STATUS"; }
+id() { [ "$1" = -u ] && echo "$TEST_UID"; }
+stat() {
+	if [ "$1" = -c ] && [ "$2" = %U ]; then
+		echo root
+	else
+		command stat "$@"
+	fi
+}
+EOF
+	TEST_QUEUE_STATUS=0 TEST_UID=0 run zl doctor
+	[ "$status" -eq 0 ]
+	[[ "$output" == *"подключён к очереди 300"* && "$output" == *"--- Итог"* ]]
+
+	TEST_QUEUE_STATUS=1 TEST_UID=0 run zl doctor
+	[ "$status" -eq 1 ]
+	[[ "$output" == *"никто не подключён"* && "$output" == *"--- Итог"* ]]
+
+	TEST_QUEUE_STATUS=2 TEST_UID=0 run zl doctor
+	[ "$status" -eq 1 ]
+	[[ "$output" == *"не удалось прочитать /proc/net/netfilter/nfnetlink_queue"* && "$output" == *"--- Итог"* ]]
+
+	TEST_QUEUE_STATUS=2 TEST_UID=1000 run zl doctor
+	[ "$status" -eq 0 ]
+	[[ "$output" == *"Запустите sudo zapret-lite doctor"* && "$output" == *"--- Итог"* ]]
 }
 
 # --- экспериментальный автоперезапуск ---------------------------------

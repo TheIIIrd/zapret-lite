@@ -1,7 +1,7 @@
 #!/bin/sh
 # Установщик zapret-lite.
 #
-# Ставит апстримный zapret из комплекта, свои данные поверх и юнит systemd.
+# Ставит апстримный zapret2 из комплекта, свои данные поверх и юнит systemd.
 # Идемпотентен: повторный запуск приводит систему в то же состояние.
 #
 #   ./install.sh [--strategy ИМЯ] [--force] [--dry-run]
@@ -15,7 +15,7 @@
 set -eu
 
 # Права выставляются явно, но mkdir/cp зависят от umask вызывающего.
-# При umask 077 каталоги получились бы 700 и nfqws не прочитал бы списки.
+# При umask 077 каталоги получились бы 700 и nfqws2 не прочитал бы списки.
 umask 022
 
 SRC="$(cd "$(dirname "$0")" && pwd)"
@@ -28,6 +28,7 @@ IPV6_MODE=
 FWTYPE_MODE=
 WAN_IFACE=
 EFFECTIVE_FWTYPE=
+FW_SOURCE=
 DRY_RUN=0
 ZL_FORCE=0
 
@@ -40,7 +41,7 @@ usage() {
   --no-ipv6        не обрабатывать IPv6 (по умолчанию)
   --fwtype ТИП     auto | iptables | nftables (по умолчанию auto)
   --wan-iface ИМЯ  обрабатывать только этот интерфейс, "any" - все
-  --force          перезаписать /opt/zapret/config, даже если он правлен руками
+  --force          перезаписать /opt/zapret2/config, даже если он правлен руками
   --dry-run        показать, что будет сделано, ничего не менять
   --list           показать доступные стратегии и выйти
   -h, --help       эта справка
@@ -88,6 +89,9 @@ zl_step "Проверка системы"
 
 [ "$DRY_RUN" = 1 ] || zl_require_root
 
+case "$ZL_PREFIX" in
+	*[!A-Za-z0-9_./-]*|/|*/../*|*/..) zl_die "Недопустимый ZL_PREFIX" ;;
+esac
 if [ -n "$ZL_PREFIX" ]; then
 	zl_info "установка в префикс $ZL_PREFIX: systemd не задействуется"
 elif zl_systemd_ok; then
@@ -103,13 +107,33 @@ zl_info "архитектура: $ARCH"
 # linux-x86_64, linux-arm64, linux-arm и так далее, а выбор с проверкой
 # запуска делает сам install_bin.sh. Наше дело - убедиться, что выбирать
 # есть из чего, и проверить результат.
-if [ ! -d "$SRC/zapret/binaries" ] ||
-   [ -z "$(ls -A "$SRC/zapret/binaries" 2>/dev/null)" ]; then
-	zl_die "в комплекте нет бинарников zapret.
+if [ -e "$ZL_PREFIX/opt/zapret" ] || [ -L "$ZL_PREFIX/opt/zapret" ] ||
+   [ -e "$ZL_SYSTEMD_DIR/zapret.service" ] || [ -L "$ZL_SYSTEMD_DIR/zapret.service" ] ||
+   [ -f "$ZL_SYSTEMD_DIR/zapret.service.d/10-zapret-lite.conf" ] ||
+   [ -f "$ZL_PREFIX/usr/lib/systemd/system/zapret.service" ] ||
+   [ -f "$ZL_PREFIX/lib/systemd/system/zapret.service" ] ||
+   { zl_manage_systemd && systemctl is-active --quiet zapret.service 2>/dev/null; }; then
+	zl_die "Обнаружен zapret1. Сохраните списки и выполните uninstall.sh --purge из старого комплекта."
+fi
+if [ -L "$ZL_ZAPRET_DIR" ] || [ -L "$ZL_BASE" ] || [ -L "$ZL_ETC" ]; then
+	zl_die "Корневой каталог установки является символической ссылкой."
+fi
+if [ -d "$ZL_BASE/current" ] && [ ! -d "$ZL_BASE/current/lua" ]; then
+	zl_die "Старое поколение zapret-lite. Используйте uninstall.sh --purge старого комплекта."
+fi
+if { [ -e "$ZL_ZAPRET_DIR" ] || [ -e "$ZL_SYSTEMD_DIR/zapret2.service" ]; } && [ ! -f "$ZL_OWNED_MARKER" ]; then
+	zl_die "Чужая установка в $ZL_ZAPRET_DIR. Удалите её штатным способом."
+fi
+if [ -f "$ZL_ETC/local.conf" ] && grep -Eq '^[[:space:]]*(export[[:space:]]+)?NFQWS_' "$ZL_ETC/local.conf"; then
+	zl_die "Обнаружены настройки zapret1 в local.conf. Перенесите их вручную."
+fi
+
+if [ ! -d "$SRC/zapret2/binaries" ] ||
+   [ -z "$(ls -A "$SRC/zapret2/binaries" 2>/dev/null)" ]; then
+	zl_die "в комплекте нет бинарников zapret2.
       Так выглядит дерево репозитория: бинарники в git не хранятся, они
       добавляются при сборке релиза. Возьмите готовый комплект со
-      страницы Releases, либо соберите zapret сами:
-        docs/development.md, раздел «Сборка zapret из исходников»"
+      страницы Releases, либо соберите комплект по docs/development.md"
 fi
 
 VIRT="$(zl_detect_virt)"
@@ -123,9 +147,6 @@ if [ -n "$VIRT" ] && [ "$VIRT" != none ]; then
 		zl_info "виртуализация: $VIRT"
 	fi
 fi
-
-FWTYPE="$(zl_detect_fwtype)"
-[ -n "$FWTYPE" ] || zl_die "не найдены ни nft, ни iptables. Установите один из них."
 
 # Выбор стратегии - состояние пользователя. Обновление его не меняет:
 # без явного --strategy берём уже выбранную, и только при первой
@@ -150,7 +171,7 @@ fi
 
 # Тип firewall решается ЗДЕСЬ, до единого изменения в системе.
 # Раньше проверка стояла в секции 6: установщик успевал остановить
-# службу, скопировать zapret и собрать поколение, и только потом
+# службу, скопировать zapret2 и собрать поколение, и только потом
 # отказывался. Оставлять человека без работающего обхода из-за
 # отсутствующего пакета - плохой размен.
 if [ -n "$FWTYPE_MODE" ]; then
@@ -164,20 +185,6 @@ elif [ -r "$ZL_ETC/fwtype" ]; then
 else
 	EFFECTIVE_FWTYPE=auto
 fi
-# auto означает "тот, который выберет zapret", то есть определённый выше.
-# Сообщение одно, и оно про то, что будет использовано на самом деле.
-# Раньше здесь печаталось ещё и автоопределение - и при явном
-# "--fwtype iptables" строка "firewall: nftables" сбивала с толку,
-# заставляя думать, что флаг проигнорирован.
-if [ "$EFFECTIVE_FWTYPE" = auto ]; then
-	EFFECTIVE_FWTYPE="$FWTYPE"
-	zl_fwtype_available "$EFFECTIVE_FWTYPE" || exit 1
-	zl_info "firewall: $EFFECTIVE_FWTYPE (автоопределение; зафиксировать: --fwtype)"
-else
-	zl_fwtype_available "$EFFECTIVE_FWTYPE" || exit 1
-	zl_info "firewall: $EFFECTIVE_FWTYPE (задан явно)"
-fi
-
 if [ -n "$WAN_IFACE" ]; then
 	case "$WAN_IFACE" in
 		*[!A-Za-z0-9._@:-\ ]*) zl_die "--wan-iface: недопустимое имя интерфейса" ;;
@@ -207,21 +214,13 @@ fi
 zl_step "Проверка целостности комплекта"
 
 # Манифест комплекта покрывает ВСЁ, включая то, что исполняется от root:
-# strategies/*.conf читаются через '.', lib и bin запускаются, в zapret
-# лежит nfqws. Манифест только для данных flowseal защищал бы самое
+# strategies/*.conf читаются через '.', lib и bin запускаются, в zapret2
+# лежит nfqws2. Манифест только для данных flowseal защищал бы самое
 # безобидное и оставлял без внимания самое опасное.
-if [ -f "$SRC/MANIFEST.sha256" ]; then
-	if zl_verify_manifest "$SRC" strict; then
-		zl_info "комплект цел: манифест сходится"
-	else
-		zl_die "комплект не сходится с манифестом, установка прервана"
-	fi
-else
-	# Дерево репозитория манифеста не имеет - он появляется при сборке
-	# релиза. Ставить из репозитория можно, но об этом надо знать.
-	zl_warn "нет MANIFEST.sha256: комплект не проверен на целостность."
-	zl_warn "Так выглядит установка из дерева репозитория, а не из релиза."
-fi
+[ -s "$SRC/MANIFEST.sha256" ] || zl_die "Нет MANIFEST.sha256. Используйте собранный комплект."
+[ -z "$(find "$SRC" -type l -print -quit)" ] || zl_die "Символическая ссылка в комплекте"
+zl_verify_manifest "$SRC" strict || zl_die "комплект не сходится с манифестом, установка прервана"
+zl_info "комплект цел: манифест сходится"
 
 if [ -f "$SRC/vendor/flowseal/MANIFEST.sha256" ]; then
 	if zl_verify_manifest "$SRC/vendor/flowseal"; then
@@ -232,6 +231,25 @@ if [ -f "$SRC/vendor/flowseal/MANIFEST.sha256" ]; then
 else
 	zl_die "нет vendor/flowseal/MANIFEST.sha256"
 fi
+
+LOCAL_FW=$(zl_local_fwtype)
+if [ -n "$LOCAL_FW" ]; then
+	EFFECTIVE_FWTYPE=$LOCAL_FW
+	FW_SOURCE=local.conf
+fi
+case "$EFFECTIVE_FWTYPE" in
+	auto)
+		EFFECTIVE_FWTYPE=$(zl_detect_fwtype "$SRC/zapret2") ||
+			zl_die "Не удалось определить firewall. Проверьте nft, iptables, ip6tables и which."
+		FW_SOURCE=автоопределение ;;
+	iptables|nftables) FW_SOURCE=${FW_SOURCE:-"задан явно"} ;;
+	*) zl_die "Недопустимый режим в $ZL_ETC/fwtype" ;;
+esac
+zl_fwtype_available "$EFFECTIVE_FWTYPE" || exit 1
+if [ "$EFFECTIVE_FWTYPE" = nftables ] && [ -z "$ZL_PREFIX" ] && [ "$(id -u)" = 0 ]; then
+	nft list tables >/dev/null 2>&1 || zl_die "Нет доступа к nftables. Проверьте права и поддержку ядра."
+fi
+zl_info "firewall: $EFFECTIVE_FWTYPE ($FW_SOURCE)"
 
 # =====================================================================
 # 2b. Выполнимость установки
@@ -254,7 +272,7 @@ for d in "$ZL_ZAPRET_DIR" "$ZL_BASE" "$ZL_ETC" "$ZL_BIN" "$ZL_SYSTEMD_DIR"; do
 done
 zl_info "каталоги доступны на запись"
 
-# Оценка сверху: комплект плюс одно поколение плюс распакованный zapret.
+# Оценка сверху: комплект плюс одно поколение плюс распакованный zapret2.
 need_kb=$(du -sk "$SRC" 2>/dev/null | cut -f1)
 need_kb=$((need_kb * 2))
 target="$ZL_PREFIX/opt"
@@ -283,29 +301,29 @@ on_exit() {
 	[ "$rc" = 0 ] && return 0
 	[ "$SERVICE_WAS_STOPPED" = 1 ] || return 0
 	zl_warn ""
-	zl_warn "Установка прервана, а служба zapret была остановлена перед началом."
+	zl_warn "Установка прервана, а служба zapret2 была остановлена перед началом."
 	zl_warn "Сейчас обход не работает. Что делать:"
-	zl_warn "  sudo systemctl start zapret     # если конфигурация цела"
+	zl_warn "  sudo systemctl start zapret2     # если конфигурация цела"
 	zl_warn "  zapret-lite doctor              # проверить, что именно сломано"
 	zl_warn "  zapret-lite rollback            # вернуться к прежнему поколению"
 	return 0
 }
 trap on_exit EXIT
 
-if [ "$DRY_RUN" = 0 ] && zl_manage_systemd && systemctl is-active --quiet zapret 2>/dev/null; then
-	zl_step "Остановка zapret"
-	run systemctl stop zapret
+if [ "$DRY_RUN" = 0 ] && zl_manage_systemd && systemctl is-active --quiet zapret2 2>/dev/null; then
+	zl_step "Остановка zapret2"
+	run systemctl stop zapret2
 	SERVICE_WAS_STOPPED=1
 fi
 
 # =====================================================================
-# 4. Апстримный zapret
+# 4. Апстримный zapret2
 # =====================================================================
-zl_step "Установка zapret в $ZL_ZAPRET_DIR"
+zl_step "Установка zapret2 в $ZL_ZAPRET_DIR"
 
 run mkdir -p "$ZL_ZAPRET_DIR"
 # Копируем всё, кроме config: он наш и пишется отдельно, в самом конце.
-run sh -c "cd '$SRC/zapret' && tar -cf - --exclude=./config . | tar -xf - -C '$ZL_ZAPRET_DIR'"
+run sh -ec 'cd "$1" && tar -cf - --exclude=./config . | tar -xf - -C "$2"' sh "$SRC/zapret2" "$ZL_ZAPRET_DIR"
 # Права восстанавливаются по той же схеме, что в fix_perms() апстрима
 # (install_easy.sh:439). Сначала всё в 644/755, потом бит исполнения
 # возвращается тем файлам, которым он нужен: массовый chmod 0644 иначе
@@ -314,31 +332,31 @@ run zl_chown -R root:root "$ZL_ZAPRET_DIR"
 run find "$ZL_ZAPRET_DIR" -type d -exec chmod 0755 {} +
 run find "$ZL_ZAPRET_DIR" -type f -exec chmod 0644 {} +
 run find "$ZL_ZAPRET_DIR/binaries" \
-	'(' -name nfqws -o -name tpws -o -name dvtws -o -name ip2net -o -name mdig ')' \
+	'(' -name nfqws2 -o -name tpws -o -name dvtws -o -name ip2net -o -name mdig ')' \
 	-exec chmod 0755 {} +
-for f in install_bin.sh blockcheck.sh install_prereq.sh uninstall_easy.sh \
-         init.d/sysv/zapret init.d/openrc/zapret init.d/macos/zapret; do
+for f in install_bin.sh blockcheck2.sh install_prereq.sh uninstall_easy.sh \
+         init.d/sysv/zapret2 init.d/openrc/zapret2 init.d/macos/zapret2; do
 	[ -f "$ZL_ZAPRET_DIR/$f" ] && run chmod 0755 "$ZL_ZAPRET_DIR/$f"
 done
 # ipset/*.sh нам не нужны для работы, но пусть остаются рабочими:
-# blockcheck.sh и ручная диагностика на них опираются.
+# blockcheck2.sh и ручная диагностика на них опираются.
 run find "$ZL_ZAPRET_DIR/ipset" -name '*.sh' -exec chmod 0755 {} + 2>/dev/null || true
 zl_info "файлы скопированы, права восстановлены"
 
 # install_bin.sh сам выбирает подходящий бинарник под архитектуру
 # install_bin.sh перебирает каталоги binaries/*, проверяет, что бинарник
-# запускается на этой системе, и симлинкует выбранный в nfq/nfqws
+# запускается на этой системе, и симлинкует выбранный в nfq2/nfqws2
 # (install_bin.sh:126). Свой код выбора архитектуры писать не нужно.
 run sh "$ZL_ZAPRET_DIR/install_bin.sh"
-if [ "$DRY_RUN" = 0 ] && [ ! -x "$ZL_ZAPRET_DIR/nfq/nfqws" ]; then
+if [ "$DRY_RUN" = 0 ] && [ ! -x "$ZL_ZAPRET_DIR/nfq2/nfqws2" ]; then
 	zl_die "install_bin.sh не нашёл бинарник, подходящий для $ARCH.
-      Соберите zapret из исходников и положите результат в
-      $SRC/zapret/binaries/my/"
+      Соберите zapret2 из исходников и положите результат в
+      $SRC/zapret2/binaries/my/"
 fi
 zl_info "бинарники установлены"
 
 # Метка, по которой деинсталлятор понимает, что каталог наш. Без неё он
-# не станет сносить чужую установку zapret, которая могла быть здесь
+# не станет сносить чужую установку zapret2, которая могла быть здесь
 # до нас.
 run sh -c "printf 'installed_by=zapret-lite\n' > '$ZL_ZAPRET_DIR/.zapret-lite-owned'"
 
@@ -359,14 +377,17 @@ fi
 # на которое потом переключится current.
 STAGE="$ZL_VERSIONS/.stage.$$"
 run rm -rf "$STAGE"
-run mkdir -p "$STAGE/fake" "$STAGE/lists" "$STAGE/strategies" "$STAGE/config"
+run mkdir -p "$STAGE/lua" "$STAGE/fake" "$STAGE/lists" "$STAGE/strategies" "$STAGE/config"
 
-run sh -c "cp -f '$SRC'/vendor/flowseal/fake/*.bin '$STAGE/fake/'"
-run sh -c "cp -f '$SRC'/vendor/flowseal/lists/*.txt '$STAGE/lists/'"
-run sh -c "cp -f '$SRC'/strategies/*.conf '$STAGE/strategies/'"
+if [ -d "$SRC/vendor/flowseal/lua" ]; then
+	run cp -R "$SRC/vendor/flowseal/lua/." "$STAGE/lua/"
+fi
+run cp -f "$SRC"/vendor/flowseal/fake/*.bin "$STAGE/fake/"
+run cp -f "$SRC"/vendor/flowseal/lists/*.txt "$STAGE/lists/"
+run cp -f "$SRC"/strategies/*.conf "$STAGE/strategies/"
 run zl_render "$SRC/config/base.conf.in" "$STAGE/config/base.conf"
 run cp -f "$SRC/vendor/flowseal/flowseal.lock" "$STAGE/flowseal.lock"
-[ -f "$SRC/zapret/zapret.lock" ] && run cp -f "$SRC/zapret/zapret.lock" "$STAGE/zapret.lock"
+[ -f "$SRC/zapret2/zapret.lock" ] && run cp -f "$SRC/zapret2/zapret.lock" "$STAGE/zapret.lock"
 
 # Манифест поколения считается по факту, а не копируется из комплекта:
 # в нём base.conf с подставленными путями, которого в комплекте нет.
@@ -404,7 +425,7 @@ run mkdir -p "$ZL_ETC/lists"
 # не трогаем никогда - это данные пользователя.
 #
 # Заглушка не косметическая. Если ВСЕ include-хостлисты профиля пусты,
-# nfqws снимает фильтрацию по хостам целиком (hostlist.c:243) и профиль
+# nfqws2 снимает фильтрацию по хостам целиком (hostlist.c:243) и профиль
 # начинает применяться ко всем доменам подряд.
 for f in list-general-user.txt list-exclude-user.txt; do
 	if [ -e "$ZL_ETC/lists/$f" ]; then
@@ -542,9 +563,9 @@ if [ -f "$SRC/bin/zapret-lite" ]; then
 fi
 
 run mkdir -p "$ZL_SYSTEMD_DIR"
-run cp -f "$ZL_ZAPRET_DIR/init.d/systemd/zapret.service" "$ZL_SYSTEMD_DIR/zapret.service"
-run mkdir -p "$ZL_SYSTEMD_DIR/zapret.service.d"
-run cp -f "$SRC/systemd/10-zapret-lite.conf" "$ZL_SYSTEMD_DIR/zapret.service.d/10-zapret-lite.conf"
+run cp -f "$ZL_ZAPRET_DIR/init.d/systemd/zapret2.service" "$ZL_SYSTEMD_DIR/zapret2.service"
+run mkdir -p "$ZL_SYSTEMD_DIR/zapret2.service.d"
+run cp -f "$SRC/systemd/10-zapret-lite.conf" "$ZL_SYSTEMD_DIR/zapret2.service.d/10-zapret-lite.conf"
 
 # Таймер проверки обновлений. Только уведомляет: ничего не скачивает,
 # ничего не применяет, к firewall не прикасается.
@@ -561,7 +582,7 @@ if [ "$DRY_RUN" = 0 ] && ! zl_manage_systemd; then
 	zl_info "служба не регистрируется: установка в префикс"
 elif [ "$DRY_RUN" = 0 ]; then
 	systemctl daemon-reload
-	systemctl enable zapret >/dev/null 2>&1 || zl_die "не удалось включить службу zapret"
+	systemctl enable zapret2 >/dev/null 2>&1 || zl_die "не удалось включить службу zapret2"
 	# Источник по умолчанию - релизы flowseal, поэтому ждать
 	# $ZL_ETC/update.url незачем: он лишь переопределяет источник.
 	if systemctl enable --now zapret-lite-check-update.timer >/dev/null 2>&1; then
@@ -577,22 +598,25 @@ elif [ "$DRY_RUN" = 0 ]; then
 	# Служба могла остаться в состоянии failed от прежних попыток -
 	# например, после неудачного конфига или упёршегося ограничителя.
 	# Без сброса счётчика установка споткнулась бы на ровном месте.
-	systemctl reset-failed zapret >/dev/null 2>&1 || true
-	if systemctl start zapret; then
+	systemctl reset-failed zapret2 >/dev/null 2>&1 || true
+	if systemctl start zapret2; then
 		zl_info "служба запущена"
+		SERVICE_WAS_STOPPED=0
+		ZL_LIB="$ZL_BASE/lib" "$ZL_BIN/zapret-lite" doctor ||
+			zl_die "Диагностика выявила ошибку. Проверьте sudo zapret-lite doctor и journalctl -u zapret2 -n 50."
 	else
-		zl_error "служба не запустилась. Диагностика: journalctl -u zapret -n 50"
+		zl_error "служба не запустилась. Диагностика: journalctl -u zapret2 -n 50"
 		exit 1
 	fi
 else
-	printf '      would: systemctl daemon-reload && enable && start zapret\n'
+	printf '      would: systemctl daemon-reload && enable && start zapret2\n'
 fi
 
 zl_step "Готово"
 cat <<EOF
   Поколение      : $GEN_ID
   Стратегия      : $STRATEGY
-  Firewall       : $FWTYPE (автоопределение)
+  Firewall       : $EFFECTIVE_FWTYPE ($FW_SOURCE)
   Режим ipset    : $IPSET_MODE
   Ваши настройки : $ZL_ETC/local.conf
   Ваши списки    : $ZL_ETC/lists/

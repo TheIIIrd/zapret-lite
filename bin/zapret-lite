@@ -36,23 +36,23 @@ usage() {
 	sed -n '3,/^$/p' "$0" | sed -e 's/^#\{1,\} \{0,1\}//' -e 's/^#$//'
 }
 
-# Списки перечитываются nfqws по mtime (hostlist.c:208, ipset.c:193),
+# Списки перечитываются nfqws2 по mtime (hostlist.c:208, ipset.c:193),
 # поэтому смена режима ipset или правка списков рестарта НЕ требуют.
 # Рестарт нужен там, где меняются порты в правилах firewall.
 restart_service() {
 	zl_manage_systemd || {
-		[ -n "$ZL_PREFIX" ] || zl_warn "systemd недоступен, перезапустите zapret вручную"
+		[ -n "$ZL_PREFIX" ] || zl_warn "systemd недоступен, перезапустите zapret2 вручную"
 		return 0
 	}
-	systemctl is-enabled --quiet zapret 2>/dev/null || {
-		zl_warn "служба zapret не включена"
+	systemctl is-enabled --quiet zapret2 2>/dev/null || {
+		zl_warn "служба zapret2 не включена"
 		return 0
 	}
-	systemctl reset-failed zapret >/dev/null 2>&1 || true
-	if systemctl restart zapret; then
+	systemctl reset-failed zapret2 >/dev/null 2>&1 || true
+	if systemctl restart zapret2; then
 		zl_info "служба перезапущена"
 	else
-		zl_error "перезапуск не удался. Смотрите: journalctl -u zapret -n 50"
+		zl_error "перезапуск не удался. Смотрите: journalctl -u zapret2 -n 50"
 		return 1
 	fi
 }
@@ -95,9 +95,10 @@ cmd_status() {
 	game=$(read_state "$ZL_ETC/game-filter" disabled)
 	# Показываем зафиксированный выбор, а не автоопределение: иначе
 	# после "fwtype iptables" status продолжал уверять, что nftables.
-	fw=$(read_state "$ZL_ETC/fwtype" auto)
+	fw=$(zl_local_fwtype)
+	[ -n "$fw" ] || fw=$(read_state "$ZL_ETC/fwtype" auto)
 	if [ "$fw" = auto ]; then
-		fw="$(zl_detect_fwtype) (авто)"
+		fw="$(zl_detect_fwtype || echo неизвестно) (авто)"
 	fi
 
 	if ! zl_manage_systemd; then
@@ -105,7 +106,7 @@ cmd_status() {
 		# systemd его не видит. Писать "остановлена" - вводить в
 		# заблуждение: останавливать было нечего.
 		active="не управляется (префикс)"
-	elif systemctl is-active --quiet zapret 2>/dev/null; then
+	elif systemctl is-active --quiet zapret2 2>/dev/null; then
 		active="работает"
 	else
 		active="остановлена"
@@ -164,7 +165,7 @@ cmd_use() {
 	[ -r "$ZL_CURRENT/strategies/$name.conf" ] \
 		|| zl_die "нет стратегии '$name' в текущем поколении. Список: zapret-lite list"
 
-	# Смена стратегии меняет NFQWS_PORTS_*. В режиме iptables правила
+	# Смена стратегии меняет NFQWS2_PORTS_*. В режиме iptables правила
 	# снимаются по списку портов из текущего конфига, поэтому менять
 	# его до остановки нельзя: правила старых портов остались бы висеть.
 	zl_switch_state "$ZL_ETC/strategy" "$name" || return 1
@@ -186,15 +187,17 @@ cmd_rollback() {
 	zl_valid_name "$target" || zl_die "недопустимое имя поколения: $target"
 	[ "$target" = "$cur" ] && zl_die "поколение $target уже текущее"
 
+	[ -d "$ZL_VERSIONS/$target/lua" ] || zl_die "несовместимое поколение: $target"
+	zl_verify_manifest "$ZL_VERSIONS/$target" || zl_die "повреждено поколение: $target"
 	zl_info "откат: $cur -> $target"
 
 	# Останавливаем ДО переключения поколения: у нового поколения могут
 	# быть другие порты, и снятие правил по ним оставило бы старые
 	# висеть. Тот же случай, что со сменой стратегии и типа firewall.
 	was_active=0
-	if zl_manage_systemd && systemctl is-active --quiet zapret 2>/dev/null; then
+	if zl_manage_systemd && systemctl is-active --quiet zapret2 2>/dev/null; then
 		was_active=1
-		systemctl stop zapret || zl_die "не удалось остановить службу; откат отменён"
+		systemctl stop zapret2 || zl_die "не удалось остановить службу; откат отменён"
 	fi
 
 	zl_generation_switch "$target" || exit 1
@@ -211,9 +214,9 @@ cmd_rollback() {
 		zl_warn "Выберите другую: zapret-lite list && zapret-lite use <имя>"
 	fi
 
-	[ "$was_active" = 1 ] && systemctl reset-failed zapret >/dev/null 2>&1
-	if [ "$was_active" = 1 ] && ! systemctl start zapret; then
-		zl_error "служба не запустилась. Смотрите: journalctl -u zapret -n 50"
+	[ "$was_active" = 1 ] && systemctl reset-failed zapret2 >/dev/null 2>&1
+	if [ "$was_active" = 1 ] && ! systemctl start zapret2; then
+		zl_error "служба не запустилась. Смотрите: journalctl -u zapret2 -n 50"
 		return 1
 	fi
 	zl_info "откат завершён. Вернуться: zapret-lite rollback $cur"
@@ -243,8 +246,8 @@ EOF
 	chmod 0644 "$ZL_ETC/ipset"
 	zl_apply_ipset_mode >/dev/null || exit 1
 	zl_info "режим ipset: $mode"
-	# Рестарт не нужен: nfqws перечитает файл по mtime.
-	zl_info "перезапуск не требуется, nfqws подхватит список сам"
+	# Рестарт не нужен: nfqws2 перечитает файл по mtime.
+	zl_info "перезапуск не требуется, nfqws2 подхватит список сам"
 }
 
 cmd_game_filter() {
@@ -302,13 +305,15 @@ EOF
 }
 
 cmd_fwtype() {
-	local mode
+	local mode override detected
+	override=$(zl_local_fwtype)
 	if [ $# -eq 0 ]; then
 		printf 'Текущий режим: %s\n' "$(read_state "$ZL_ETC/fwtype" auto)"
-		printf 'Определено сейчас: %s\n' "$(zl_detect_fwtype)"
+		[ -z "$override" ] || printf 'Приоритет local.conf: %s\n' "$override"
+		printf 'Автоопределение: %s\n' "$(zl_detect_fwtype || echo неизвестно)"
 		cat <<'EOF'
 
-  auto      автоопределение самого zapret (по умолчанию)
+  auto      автоопределение самого zapret2 (по умолчанию)
   iptables  зафиксировать iptables
   nftables  зафиксировать nftables
 
@@ -325,9 +330,15 @@ EOF
 	esac
 
 	zl_require_root
-	zl_fwtype_available "$mode" || exit 1
+	if [ "$mode" = auto ]; then
+		detected=$(zl_detect_fwtype) || zl_die "Не удалось определить firewall"
+		zl_fwtype_available "$detected" || exit 1
+	else
+		zl_fwtype_available "$mode" || exit 1
+	fi
 	zl_switch_state "$ZL_ETC/fwtype" "$mode" || return 1
 	zl_info "тип firewall: $mode"
+	[ -z "$override" ] || zl_warn "В local.conf задан FWTYPE=$override, он имеет приоритет."
 }
 
 cmd_wan_iface() {
@@ -382,7 +393,7 @@ cmd_auto_restart() {
   счётчики connbytes сбрасываются - соединение, начатое до перезапуска,
   продолжится без обработки.
 
-  Падение nfqws он не лечит: этим занимается Restart=always в юните.
+  Падение nfqws2 он не лечит: этим занимается Restart=always в юните.
   Если обход со временем портится, причина скорее в стратегии или в
   устаревшем списке адресов, и таймер её замаскирует, а не устранит.
   Сначала стоит посмотреть zapret-lite doctor в момент поломки.
@@ -447,7 +458,7 @@ d_warn() { printf '  [ ! ] %s\n' "$*"; DOCTOR_WARN=$((DOCTOR_WARN + 1)); }
 d_bad()  { printf '  [ - ] %s\n' "$*"; DOCTOR_FAIL=$((DOCTOR_FAIL + 1)); }
 
 cmd_doctor() {
-	local gen strat fw n missing bin out mode p dis6 want virt iface i qnum
+	local gen strat fw n missing bin out mode p dis6 want virt iface i qnum queue_status
 
 	printf '\n--- Окружение\n'
 	if [ -n "$ZL_PREFIX" ]; then
@@ -458,7 +469,8 @@ cmd_doctor() {
 		d_bad "systemd не обнаружен"
 	fi
 
-	fw=$(read_state "$ZL_ETC/fwtype" auto)
+	fw=$(zl_local_fwtype)
+	[ -n "$fw" ] || fw=$(read_state "$ZL_ETC/fwtype" auto)
 	if [ "$fw" != auto ]; then
 		d_ok "firewall: $fw (зафиксирован)"
 	elif fw=$(zl_detect_fwtype); [ -n "$fw" ]; then
@@ -511,10 +523,10 @@ cmd_doctor() {
 
 	# install_bin.sh симлинкует выбранный бинарник сюда; именно этот путь
 	# использует init-скрипт (init.d/sysv/functions:77).
-	bin="$ZL_ZAPRET_DIR/nfq/nfqws"
+	bin="$ZL_ZAPRET_DIR/nfq2/nfqws2"
 	if [ -x "$bin" ]; then
 		out=$("$bin" --version 2>&1 | head -1) || out=
-		d_ok "nfqws: ${out:-найден}"
+		d_ok "nfqws2: ${out:-найден}"
 	else
 		d_bad "нет исполняемого $bin"
 	fi
@@ -543,9 +555,10 @@ cmd_doctor() {
 			# shellcheck disable=SC1090,SC1091
 			. "$ZL_ZAPRET_DIR/config" 2>/dev/null
 			# shellcheck disable=SC2086
-			set -- $NFQWS_OPT
+			set -- $NFQWS2_OPT
 			for a in "$@"; do
 				case "$a" in
+					*@/*) p=${a#*@}; [ -e "$p" ] || printf '%s\n' "$p" ;;
 					*=/*) p=${a#*=}; [ -e "$p" ] || printf '%s\n' "$p" ;;
 				esac
 			done
@@ -558,18 +571,22 @@ cmd_doctor() {
 			printf '%s\n' "$missing" | sed 's/^/        /'
 		fi
 
-		# Настоящая проверка: сам nfqws разбирает опции и говорит да/нет.
+		# Настоящая проверка: сам nfqws2 разбирает опции и говорит да/нет.
 		if [ -x "$bin" ]; then
 			if (
 				set +eu
 				# shellcheck disable=SC1090,SC1091
 				. "$ZL_ZAPRET_DIR/config" 2>/dev/null
 				# shellcheck disable=SC2086
-				"$bin" --dry-run --qnum=200 $NFQWS_OPT >/dev/null 2>&1
+				"$bin" --dry-run --qnum="${QNUM:-300}" \
+					"--lua-init=@$ZL_ZAPRET_DIR/lua/zapret-lib.lua" \
+					"--lua-init=@$ZL_ZAPRET_DIR/lua/zapret-antidpi.lua" \
+					"--lua-init=@$ZL_ZAPRET_DIR/lua/zapret-auto.lua" \
+					$NFQWS2_OPT >/dev/null 2>&1
 			); then
-				d_ok "nfqws --dry-run: опции корректны"
+				d_ok "nfqws2 --dry-run: опции корректны"
 			else
-				d_bad "nfqws --dry-run отверг опции стратегии"
+				d_bad "nfqws2 --dry-run отверг опции стратегии"
 			fi
 		fi
 	else
@@ -647,12 +664,11 @@ cmd_doctor() {
 	# Служба может считаться работающей, а правил в выбранной подсистеме
 	# не быть - именно так выглядит нехватка ipset для режима iptables.
 	if [ "$(id -u)" = 0 ] && [ -z "$ZL_PREFIX" ] && zl_manage_systemd &&
-	   systemctl is-active --quiet zapret 2>/dev/null; then
-		want=$(read_state "$ZL_ETC/fwtype" auto)
-		[ "$want" = auto ] && want=$(zl_detect_fwtype)
+	   systemctl is-active --quiet zapret2 2>/dev/null; then
+		want=$fw
 		case "$want" in
 			nftables)
-				if nft list table inet zapret 2>/dev/null | grep -q 'queue'; then
+				if nft list table inet zapret2 2>/dev/null | grep -q 'queue'; then
 					d_ok "правила nftables на месте"
 				else
 					d_bad "служба работает, но правил nftables нет"
@@ -664,33 +680,40 @@ cmd_doctor() {
 				else
 					d_bad "служба работает, но правил iptables нет.
         Режиму iptables нужны пакеты iptables и ipset;
-        подробности: journalctl -u zapret -n 50"
+        подробности: journalctl -u zapret2 -n 50"
 				fi
 				;;
 		esac
 	fi
 
-	# "Служба активна" и "nfqws подключён к очереди" - разные вещи.
+	# "Служба активна" и "nfqws2 подключён к очереди" - разные вещи.
 	# Между ними помещается тихий отказ: правила стоят, трафик в очередь
 	# заворачивается, а забирать его некому.
 	#
-	# Номер очереди задаёт QNUM; апстрим по умолчанию берёт 200
+	# Номер очереди задаёт QNUM; апстрим по умолчанию берёт 300
 	# (init.d/sysv/functions:76).
 	if [ -z "$ZL_PREFIX" ] && zl_manage_systemd &&
-	   systemctl is-active --quiet zapret 2>/dev/null; then
+	   systemctl is-active --quiet zapret2 2>/dev/null; then
 		qnum=$(
 			set +eu
 			# shellcheck disable=SC1090,SC1091
 			. "$ZL_ZAPRET_DIR/config" 2>/dev/null
-			printf '%s' "${QNUM:-200}"
+			printf '%s' "${QNUM:-300}"
 		)
-		zl_queue_attached "$qnum"
-		case $? in
-			0) d_ok "nfqws подключён к очереди $qnum" ;;
+		queue_status=0
+		zl_queue_attached "$qnum" || queue_status=$?
+		case "$queue_status" in
+			0) d_ok "nfqws2 подключён к очереди $qnum" ;;
 			1) d_bad "к очереди $qnum никто не подключён:
         правила заворачивают трафик, а забирать его некому.
-        Смотрите: journalctl -u zapret -n 50" ;;
-			*) d_ok "состояние очереди проверяется от root" ;;
+        Смотрите: journalctl -u zapret2 -n 50" ;;
+			*)
+				if [ "$(id -u)" = 0 ]; then
+					d_bad "не удалось прочитать /proc/net/netfilter/nfnetlink_queue"
+				else
+					d_warn "состояние очереди проверяется от root. Запустите sudo zapret-lite doctor."
+				fi
+				;;
 		esac
 	fi
 
@@ -698,15 +721,15 @@ cmd_doctor() {
 	if ! zl_manage_systemd; then
 		d_ok "префикс: службой не управляем"
 	else
-		if systemctl is-enabled --quiet zapret 2>/dev/null; then
+		if systemctl is-enabled --quiet zapret2 2>/dev/null; then
 			d_ok "автозапуск включён"
 		else
 			d_warn "автозапуск выключен"
 		fi
-		if systemctl is-active --quiet zapret 2>/dev/null; then
+		if systemctl is-active --quiet zapret2 2>/dev/null; then
 			d_ok "служба работает"
 		else
-			d_bad "служба не работает. Смотрите: journalctl -u zapret -n 50"
+			d_bad "служба не работает. Смотрите: journalctl -u zapret2 -n 50"
 		fi
 	fi
 

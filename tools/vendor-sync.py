@@ -6,14 +6,11 @@
 меняются (quic_initial_4pda.to.bin -> quic_initial_4pda_to.bin), и доливка
 поверх старого оставила бы мёртвые файлы, на которые однажды сошлётся конфиг.
 
-Файлы копируются побайтово, включая CRLF. nfqws обрезает '\\r' сам
-(ipset.c:16, hostlist.c), а нормализация переносов сломала бы сверку
-sha256 с исходным релизом.
-
+Списки нормализуются в LF, бинарники и проверенные Lua копируются побайтово.
 Использование:
     vendor-sync.py <каталог_релиза_flowseal> <каталог_vendor>
-                   --version 1.10.2
-                   [--zapret-version 72.13]
+                   --version 2.0.0
+                   [--zapret-version 1.0.8]
 
 Коды возврата: 0 - успех, 1 - ошибка.
 """
@@ -66,26 +63,19 @@ def sha256_file(path):
 
 
 def engine_version(winws_path):
-    """Версия nfqws, с которой собран winws.exe релиза.
+    """Версия nfqws2, с которой собран winws2.exe релиза.
 
     Нужна, чтобы поймать ситуацию, когда flowseal ушёл вперёд по движку
-    и начал использовать опции, которых нет в нашей сборке nfqws.
+    и начал использовать опции, которых нет в нашей сборке nfqws2.
     """
     if not os.path.isfile(winws_path):
         return None
     with open(winws_path, "rb") as f:
         blob = f.read()
-    found = set()
-    for m in re.finditer(rb"v(\d+)\.(\d+)", blob):
-        major, minor = int(m.group(1)), int(m.group(2))
-        # версии zapret живут в диапазоне 60..99, отсекаем совпадения
-        # с адресами и прочим мусором
-        if 60 <= major <= 99:
-            found.add((major, minor))
-    if not found:
+    versions = set(re.findall(rb"\bv([0-9]+\.[0-9]+\.[0-9]+)\x00", blob))
+    if len(versions) != 1:
         return None
-    major, minor = max(found)
-    return f"{major}.{minor}"
+    return versions.pop().decode("ascii")
 
 
 def version_tuple(v):
@@ -102,15 +92,23 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("release_dir")
     ap.add_argument("vendor_dir")
-    ap.add_argument("--version", required=True, help="тег релиза flowseal, например 1.10.2")
+    ap.add_argument("--version", required=True, help="тег релиза flowseal, например 2.0.0")
     ap.add_argument(
         "--zapret-version",
-        help="версия nfqws нашей сборки, например 72.13. "
+        help="версия nfqws2 нашей сборки, например 1.0.8. "
         "Если указана и меньше версии движка релиза - ошибка.",
     )
     args = ap.parse_args()
 
+    if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._-]*", args.version):
+        ap.error("invalid release tag")
     rel = args.release_dir
+    for root, dirs, files in os.walk(rel):
+        for name in dirs + files:
+            if os.path.islink(os.path.join(root, name)):
+                ap.error("symlink in release")
+            if root in (os.path.join(rel, "bin"), os.path.join(rel, "lists")) and not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]*", name):
+                ap.error("unsafe artifact name")
     out = os.path.join(args.vendor_dir, "flowseal")
     src_bin = os.path.join(rel, "bin")
     src_lists = os.path.join(rel, "lists")
@@ -121,21 +119,21 @@ def main():
             return 1
 
     # --- версия движка
-    eng = engine_version(os.path.join(src_bin, "winws.exe"))
+    eng = engine_version(os.path.join(src_bin, "winws2.exe"))
     if eng is None:
         # Молча продолжать нельзя: сверка версий - единственное, что
         # ловит уход flowseal на движок новее нашего. Пропустить её
         # значит потерять защиту, не заметив этого.
-        print("[ ! ] не удалось определить версию nfqws из winws.exe", file=sys.stderr)
+        print("[ ! ] не удалось определить версию nfqws2 из winws2.exe", file=sys.stderr)
         if args.zapret_version:
             print(
                 "[ - ] сверка версий движка невозможна, а она и есть смысл "
-                "--zapret-version. Проверьте, что в релизе есть bin/winws.exe.",
+                "--zapret-version. Проверьте, что в релизе есть bin/winws2.exe.",
                 file=sys.stderr,
             )
             return 1
     else:
-        print(f"[ + ] движок релиза: nfqws v{eng}")
+        print(f"[ + ] движок релиза: nfqws2 v{eng}")
         if args.zapret_version:
             if version_tuple(args.zapret_version) < version_tuple(eng):
                 print(
@@ -146,6 +144,21 @@ def main():
                 )
                 return 1
             print(f"[ + ] наш zapret v{args.zapret_version} не старше движка релиза")
+
+    # Only the reviewed extension is needed. The engine provides core Lua.
+    lua_dir = os.path.join(out, "lua")
+    replace_dir(lua_dir)
+    extension = os.path.join(rel, "lua", "quic-upgrade.lua")
+    if os.path.isfile(extension):
+        if sha256_file(extension) != "3442b4a6a2cf17231750ea679a46f3f555a664f53b8fbf7d1b4cfb9b6d23c6b1":
+            raise ValueError("quic-upgrade.lua changed, review before updating the pin")
+        shutil.copyfile(extension, os.path.join(lua_dir, "quic-upgrade.lua"))
+
+    license_path = os.path.join(rel, "LICENSE.txt")
+    if os.path.isfile(license_path):
+        shutil.copyfile(license_path, os.path.join(out, "LICENSE.txt"))
+    elif args.zapret_version:
+        ap.error("missing Flowseal license")
 
     # --- fake
     dst_fake = os.path.join(out, "fake")
@@ -201,7 +214,7 @@ def main():
     # защищён контрольной суммой наравне со списками.
     with open(os.path.join(out, LOCK_NAME), "w") as f:
         f.write(f"flowseal_version={args.version}\n")
-        f.write(f"engine_nfqws_version={eng or 'unknown'}\n")
+        f.write(f"engine_nfqws2_version={eng or 'unknown'}\n")
         f.write(
             "source_url=https://github.com/Flowseal/zapret-discord-youtube"
             f"/releases/tag/{args.version}\n"
@@ -221,7 +234,7 @@ def main():
         f.writelines(f"{digest}  {name}\n" for digest, name in entries)
 
     print(f"[ + ] манифест: {len(entries)} записей -> {MANIFEST_NAME}")
-    print(f"[ + ] {LOCK_NAME}: flowseal {args.version}, движок nfqws v{eng or '?'}")
+    print(f"[ + ] {LOCK_NAME}: flowseal {args.version}, движок nfqws2 v{eng or '?'}")
     return 0
 
 

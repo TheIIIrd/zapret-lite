@@ -12,8 +12,8 @@ export REPO
 # разработчика в тестах - гарантия того, что в CI они не запустятся.
 : "${ZL_TEST_RELEASES:=$REPO/.test-releases}"
 
-# Дерево апстримного zapret. В тестах нужен только каркас: настоящий
-# zapret тут ничего не делает, его init-скрипт заглушён.
+# Дерево апстримного zapret2. В тестах нужен только каркас: настоящий
+# zapret2 тут ничего не делает, его init-скрипт заглушён.
 : "${ZL_TEST_ZAPRET:=}"
 
 setup_root() {
@@ -53,7 +53,7 @@ EOF
 }
 
 # Собирает комплект для установки: наши файлы + vendor из указанного
-# релиза flowseal + макет апстримного zapret.
+# релиза flowseal + макет апстримного zapret2.
 build_pkg() {
 	local dst="$1" fsver="$2" zpver="$3"
 	local rel="$ZL_TEST_RELEASES/v$fsver"
@@ -86,23 +86,24 @@ build_pkg() {
 	fi
 
 	make_zapret_tree "$dst" "$zpver"
-	# Настоящий install_bin.sh симлинкует выбранный бинарник в nfq/nfqws
+	# Настоящий install_bin.sh симлинкует выбранный бинарник в nfq2/nfqws2
 	# (install_bin.sh:126). Макет повторяет именно это.
-	cat >"$dst/zapret/install_bin.sh" <<'IBIN'
+	cat >"$dst/zapret2/install_bin.sh" <<'IBIN'
 #!/bin/sh
 base="$(cd "$(dirname "$0")" && pwd)"
 arch=$(find "$base/binaries" -mindepth 1 -maxdepth 1 -type d | head -1)
 [ -n "$arch" ] || { echo "no compatible binaries found"; exit 1; }
-mkdir -p "$base/nfq"
-ln -fs "../binaries/$(basename "$arch")/nfqws" "$base/nfq/nfqws"
+mkdir -p "$base/nfq2"
+ln -fs "../binaries/$(basename "$arch")/nfqws2" "$base/nfq2/nfqws2"
 exit 0
 IBIN
-	chmod +x "$dst/zapret/install_bin.sh"
+	chmod +x "$dst/zapret2/install_bin.sh"
 	# Намеренно только в vendor: так проверяется запасной путь поиска
 	# версии, из-за отсутствия которого имя поколения выходило
 	# "zapret-unknown".
 	mkdir -p "$dst/vendor/zapret"
 	printf 'zapret_version=%s\n' "$zpver" >"$dst/vendor/zapret/zapret.lock"
+	python3 "$REPO/tools/make-package-manifest.py" "$dst" >/dev/null
 }
 
 # Синтетический "релиз": ровно то, что нужно тестам, без зависимости от
@@ -142,7 +143,7 @@ synth_release() {
 		synth_strategy "$dst/strategies/$v.conf"
 	done
 
-	printf 'flowseal_version=%s\nengine_nfqws_version=72.9\nsynced_utc=%s\n' \
+	printf 'flowseal_version=%s\nengine_nfqws2_version=1.0.7\nsynced_utc=%s\n' \
 		"$fsver" "1970-01-01T00:00:00Z" \
 		>"$dst/vendor/flowseal/flowseal.lock"
 	( cd "$dst/vendor/flowseal" \
@@ -152,23 +153,23 @@ synth_release() {
 
 synth_strategy() {
 	cat >"$1" <<'STRAT'
-NFQWS_ENABLE=1
-NFQWS_PORTS_TCP="80,443,2053,2083,2087,2096,8443,$GAME_FILTER_TCP"
-NFQWS_PORTS_UDP="443,19294-19344,50000-50100,$GAME_FILTER_UDP"
+NFQWS2_ENABLE=1
+NFQWS2_PORTS_TCP="80,443,2053,2083,2087,2096,8443,$GAME_FILTER_TCP"
+NFQWS2_PORTS_UDP="443,19294-19344,50000-50100,$GAME_FILTER_UDP"
 
-NFQWS_OPT="
---filter-tcp=80,443 --hostlist=$ZAPRET_LISTS_DIR/list-general.txt --hostlist=$ZAPRET_LOCAL_LISTS_DIR/list-general-user.txt --hostlist-exclude=$ZAPRET_LISTS_DIR/list-exclude.txt --hostlist-exclude=$ZAPRET_LOCAL_LISTS_DIR/list-exclude-user.txt --ipset=$ZAPRET_LOCAL_LISTS_DIR/ipset-all.txt --ipset-exclude=$ZAPRET_LOCAL_LISTS_DIR/ipset-exclude-user.txt --dpi-desync=fake --dpi-desync-fake-tls=$ZAPRET_FAKE_DIR/tls_clienthello_4pda_to.bin --new
---filter-udp=443 --dpi-desync=fake --dpi-desync-fake-quic=$ZAPRET_FAKE_DIR/quic_initial_www_google_com.bin
+NFQWS2_OPT="
+--filter-tcp=80,443 --hostlist=$ZAPRET_LISTS_DIR/list-general.txt --hostlist=$ZAPRET_LOCAL_LISTS_DIR/list-general-user.txt --hostlist-exclude=$ZAPRET_LISTS_DIR/list-exclude.txt --hostlist-exclude=$ZAPRET_LOCAL_LISTS_DIR/list-exclude-user.txt --ipset=$ZAPRET_LOCAL_LISTS_DIR/ipset-all.txt --ipset-exclude=$ZAPRET_LOCAL_LISTS_DIR/ipset-exclude-user.txt --lua-desync=fake:blob=tls --blob=tls:@$ZAPRET_FAKE_DIR/tls_clienthello_4pda_to.bin --new
+--filter-udp=443 --lua-desync=fake:blob=quic --blob=quic:@$ZAPRET_FAKE_DIR/quic_initial_www_google_com.bin
 "
 STRAT
 }
 
-# Каркас апстримного zapret. Настоящие common/*.sh и init.d тестам не
+# Каркас апстримного zapret2. Настоящие common/*.sh и init.d тестам не
 # нужны: служба заглушена, а проверяется раскладка и логика.
 make_zapret_tree() {
 	local dst="$1" zpver="$2" arch up
 	arch="$(uname -m)"
-	# Имена каталогов - как у настоящего zapret: linux-x86_64 и т.п.
+	# Имена каталогов - как у настоящего zapret2: linux-x86_64 и т.п.
 	# Макет с binaries/$(uname -m) закреплял бы неверную схему.
 	case "$arch" in
 		x86_64)  up=linux-x86_64 ;;
@@ -176,19 +177,28 @@ make_zapret_tree() {
 		armv7l)  up=linux-arm ;;
 		*)       up=linux-$arch ;;
 	esac
-	mkdir -p "$dst/zapret/init.d/sysv" "$dst/zapret/init.d/systemd" \
-	         "$dst/zapret/binaries/$up" "$dst/zapret/ipset" \
-	         "$dst/zapret/common"
+	mkdir -p "$dst/zapret2/init.d/sysv" "$dst/zapret2/init.d/systemd" \
+	         "$dst/zapret2/binaries/$up" "$dst/zapret2/ipset" \
+	         "$dst/zapret2/common"
 	printf '#!/bin/sh\ncase "$1" in --version) echo v%s ;; esac\nexit 0\n' \
-		"$zpver" >"$dst/zapret/binaries/$up/nfqws"
-	chmod +x "$dst/zapret/binaries/$up/nfqws"
+		"$zpver" >"$dst/zapret2/binaries/$up/nfqws2"
+	chmod +x "$dst/zapret2/binaries/$up/nfqws2"
 
-	printf '#!/bin/sh\nexit 0\n' >"$dst/zapret/init.d/sysv/zapret"
-	printf '[Unit]\nDescription=zapret\n[Service]\nType=oneshot\nExecStart=/bin/true\n' \
-		>"$dst/zapret/init.d/systemd/zapret.service"
-	printf '# stub\n' >"$dst/zapret/common/base.sh"
-	printf '#!/bin/sh\nexit 0\n' >"$dst/zapret/ipset/get_config.sh"
-	chmod +x "$dst/zapret/init.d/sysv/zapret"
+	printf '#!/bin/sh\nexit 0\n' >"$dst/zapret2/init.d/sysv/zapret2"
+	printf '[Unit]\nDescription=zapret2\n[Service]\nType=oneshot\nExecStart=/bin/true\n' \
+		>"$dst/zapret2/init.d/systemd/zapret2.service"
+	printf '# stub\n' >"$dst/zapret2/common/base.sh"
+	cat >"$dst/zapret2/common/fwtype.sh" <<'FIREWALL'
+linux_fwtype() {
+	if command -v nft >/dev/null; then
+		FWTYPE=nftables
+	elif command -v iptables >/dev/null && command -v ip6tables >/dev/null; then
+		FWTYPE=iptables
+	fi
+}
+FIREWALL
+	printf '#!/bin/sh\nexit 0\n' >"$dst/zapret2/ipset/get_config.sh"
+	chmod +x "$dst/zapret2/init.d/sysv/zapret2"
 }
 
 install_pkg() {
@@ -201,9 +211,9 @@ zl() {
 }
 
 # Загружает итоговый конфиг через dash - ровно так, как это делает
-# init-скрипт zapret (init.d/sysv/functions:6, шебанг /bin/sh).
+# init-скрипт zapret2 (init.d/sysv/functions:6, шебанг /bin/sh).
 load_config() {
-	dash -c ". $ZL_PREFIX/opt/zapret/config; $1"
+	dash -c ". $ZL_PREFIX/opt/zapret2/config; $1"
 }
 
 gen_count() {

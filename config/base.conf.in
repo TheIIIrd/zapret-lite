@@ -4,9 +4,9 @@
 # В боевой установке это /opt/zapret-lite и /etc/zapret-lite.
 #
 # Константы и умолчания zapret-lite. Подключается первым слоем из
-# /opt/zapret/config.
+# /opt/zapret2/config.
 #
-# ВНИМАНИЕ: файл читается через '.' из /opt/zapret/init.d/sysv/functions,
+# ВНИМАНИЕ: файл читается через '.' из /opt/zapret2/init.d/sysv/functions,
 # у которого шебанг /bin/sh. Только POSIX sh: без массивов, без [[ ]],
 # без bash-подстановок. Пробелов в путях быть не должно - init-скрипт
 # раскрывает опции без кавычек (init.d/sysv/functions:175).
@@ -21,6 +21,7 @@ ZAPRET_LITE_ETC=@ZL_ETC@
 # Фейковые пейлоады и вендорные списки текущего поколения. Каталог
 # неизменяемый: обновление создаёт новое поколение рядом и переключает
 # симлинк current, а не правит содержимое на месте.
+ZAPRET_LUA_DIR="$ZAPRET_LITE_BASE/current/lua"
 ZAPRET_FAKE_DIR="$ZAPRET_LITE_BASE/current/fake"
 ZAPRET_LISTS_DIR="$ZAPRET_LITE_BASE/current/lists"
 
@@ -66,7 +67,7 @@ esac
 
 # --- тип firewall ----------------------------------------------------
 #
-# По умолчанию auto: работает автоопределение самого zapret. Явный выбор
+# По умолчанию auto: работает автоопределение самого zapret2. Явный выбор
 # нужен там, где в системе есть и nft, и iptables, а правила уже живут
 # в одном из них - например, рядом с WireGuard.
 if [ -r "$ZAPRET_LITE_ETC/fwtype" ]; then
@@ -88,11 +89,11 @@ esac
 
 # --- ограничение по интерфейсу ---------------------------------------
 #
-# Без него zapret обрабатывает трафик на всех интерфейсах. На машине с
+# Без него zapret2 обрабатывает трафик на всех интерфейсах. На машине с
 # docker, WireGuard и парой мостов это лишняя работа, а иногда и вред:
 # правила цепляют трафик, которому обход не нужен.
 #
-# IFACE_WAN превращает правила nfqws в "oifname @wanif ..."
+# IFACE_WAN превращает правила nfqws2 в "oifname @wanif ..."
 # (common/nft.sh, _nft_fw_nfqws_post4), то есть ограничивает их одним
 # внешним интерфейсом. Несколько имён задаются через пробел.
 if [ -r "$ZAPRET_LITE_ETC/wan-iface" ]; then
@@ -106,7 +107,7 @@ if [ -n "$ZAPRET_LITE_WAN" ] && [ "$ZAPRET_LITE_WAN" != any ]; then
 fi
 
 
-# --- умолчания zapret -------------------------------------------------
+# --- умолчания zapret2 -------------------------------------------------
 #
 # Значения ниже совпадают с config.default апстрима и приведены явно,
 # чтобы поведение не зависело от версии шаблона.
@@ -128,20 +129,10 @@ GZIP_LISTS=1
 DESYNC_MARK=0x40000000
 DESYNC_MARK_POSTNAT=0x20000000
 
-# tpws не используется: все стратегии flowseal построены на nfqws.
-# Порты всё равно задаём: common/base.sh:423 читает TPWS_PORTS
-# безусловно, ещё до проверки TPWS_ENABLE.
-TPWS_ENABLE=0
-TPWS_SOCKS_ENABLE=0
-TPWS_PORTS=80,443
-TPPORT_SOCKS=987
-
-# Ограничители connbytes. Стратегии полагаются на --dpi-desync-cutoff=nN,
-# и эти значения задают верхнюю границу в ядре.
-NFQWS_TCP_PKT_OUT=$((6 + AUTOHOSTLIST_RETRANS_THRESHOLD))
-NFQWS_TCP_PKT_IN=3
-NFQWS_UDP_PKT_OUT=$((6 + AUTOHOSTLIST_RETRANS_THRESHOLD))
-NFQWS_UDP_PKT_IN=0
+NFQWS2_TCP_PKT_OUT=20
+NFQWS2_TCP_PKT_IN=10
+NFQWS2_UDP_PKT_OUT=5
+NFQWS2_UDP_PKT_IN=3
 
 # Фильтрация задаётся самими стратегиями через --hostlist/--ipset,
 # режим MODE_FILTER апстрима не используется.
