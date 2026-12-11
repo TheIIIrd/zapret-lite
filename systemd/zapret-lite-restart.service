@@ -1,5 +1,5 @@
 [Unit]
-Description=zapret-lite: периодический перезапуск zapret (экспериментально)
+Description=zapret-lite: периодический перезапуск zapret2 (экспериментально)
 Documentation=https://github.com/TheIIIrd/zapret-lite
 
 [Service]
@@ -7,8 +7,8 @@ Type=oneshot
 
 # Намеренный перезапуск не должен копиться в счётчике аварий: иначе
 # несколько срабатываний подряд упрутся в ограничитель systemd.
-ExecStart=/usr/bin/systemctl reset-failed zapret.service
-ExecStart=/usr/bin/systemctl restart zapret.service
+ExecStart=/usr/bin/systemctl reset-failed zapret2.service
+ExecStart=/usr/bin/systemctl restart zapret2.service
 
 # Здесь нужен root: перезапуск чужой службы. Sandbox неприменим, но и
 # делать эта служба больше ничего не умеет - две команды systemctl.

@@ -83,13 +83,13 @@ setup() {
 
 @test "zl_generation_id собирает имя из обоих lock-файлов" {
 	local p="$BATS_TEST_TMPDIR/pkg"
-	mkdir -p "$p/vendor/flowseal" "$p/zapret"
+	mkdir -p "$p/vendor/flowseal" "$p/zapret2"
 	printf 'flowseal_version=1.2.3\n' >"$p/vendor/flowseal/flowseal.lock"
-	printf 'zapret_version=99.9\n' >"$p/zapret/zapret.lock"
+	printf 'zapret_version=99.9\n' >"$p/zapret2/zapret.lock"
 	[[ "$(zl_generation_id "$p")" == *"_flowseal-1.2.3_zapret-99.9" ]]
 }
 
-@test "zl_generation_id берёт версию zapret из vendor, если рядом её нет" {
+@test "zl_generation_id берёт версию zapret2 из vendor, если рядом её нет" {
 	local p="$BATS_TEST_TMPDIR/pkg2"
 	mkdir -p "$p/vendor/flowseal" "$p/vendor/zapret"
 	printf 'flowseal_version=1.2.3\n' >"$p/vendor/flowseal/flowseal.lock"
@@ -160,15 +160,15 @@ setup() {
 	# Список исключений продублирован в двух местах: SKIP_DIRS в
 	# tools/make-package-manifest.py и find в zl_verify_manifest.
 	# Однажды они разошлись по ГЛУБИНЕ: python пропускал .github на
-	# любом уровне, shell - только на верхнем. Файлы zapret/.github/*
+	# любом уровне, shell - только на верхнем. Файлы zapret2/.github/*
 	# попали в проверку, но не в манифест, и установка обрывалась на
 	# "лишних файлах". Здесь оба обходчика натравливаются на дерево со
 	# всеми ловушками сразу.
 	local d="$BATS_TEST_TMPDIR/tree"
 	mkdir -p "$d/bin" "$d/lib" \
 	         "$d/.github/workflows" "$d/tests" "$d/dist" "$d/.git/objects" \
-	         "$d/zapret/.github/workflows" "$d/zapret/tests" \
-	         "$d/zapret/.git" "$d/zapret/common" \
+	         "$d/zapret2/.github/workflows" "$d/zapret2/tests" \
+	         "$d/zapret2/.git" "$d/zapret2/common" \
 	         "$d/tools/__pycache__"
 	printf 'x\n' >"$d/bin/zapret-lite"
 	printf 'x\n' >"$d/lib/common.sh"
@@ -176,10 +176,10 @@ setup() {
 	printf 'x\n' >"$d/tests/a.bats"
 	printf 'x\n' >"$d/dist/a.tar.gz"
 	printf 'x\n' >"$d/.git/objects/aa"
-	printf 'x\n' >"$d/zapret/.github/workflows/build.yml"
-	printf 'x\n' >"$d/zapret/tests/t.sh"
-	printf 'x\n' >"$d/zapret/.git/HEAD"
-	printf 'x\n' >"$d/zapret/common/base.sh"
+	printf 'x\n' >"$d/zapret2/.github/workflows/build.yml"
+	printf 'x\n' >"$d/zapret2/tests/t.sh"
+	printf 'x\n' >"$d/zapret2/.git/HEAD"
+	printf 'x\n' >"$d/zapret2/common/base.sh"
 	printf 'x\n' >"$d/tools/__pycache__/m.pyc"
 	printf 'x\n' >"$d/tools/m.py"
 
@@ -202,10 +202,8 @@ setup() {
 @test "zl_switch_state возвращает прежнее значение, если служба не поднялась" {
 	# Опечатка в имени интерфейса оставляла службу остановленной:
 	# "wan-iface ens32" вместо "ens33" ломало обход необратимо.
-	# Ветка отката достижима только когда мы управляем systemd, то есть
-	# вне префикса и при живом /run/systemd/system. В контейнере без
-	# systemd проверять нечего.
-	[ -d /run/systemd/system ] || skip "нет systemd: ветка недостижима"
+	# Systemctl below is a stub. Exercise recovery even without PID 1.
+	zl_systemd_ok() { return 0; }
 
 	local f="$BATS_TEST_TMPDIR/state" bin="$BATS_TEST_TMPDIR/bin"
 	mkdir -p "$bin"
@@ -232,11 +230,11 @@ SYS
 # --- очередь nfqueue --------------------------------------------------
 #
 # Эти тесты написаны ДО реализации. Задача: отличить "служба активна" от
-# "nfqws действительно подключён к очереди". Между ними помещается целый
+# "nfqws2 действительно подключён к очереди". Между ними помещается целый
 # класс тихих отказов, которых doctor пока не видит.
 
 @test "zl_queue_attached видит подключённую очередь" {
-	local f="$BATS_TEST_TMPDIR/nfq"
+	local f="$BATS_TEST_TMPDIR/nfq2"
 	# Формат ядра: queue_number portid queue_total copy_mode copy_range
 	#              queue_dropped user_dropped id_sequence
 	printf '  200  1297     0 2 65531     0     0        1  1\n' >"$f"

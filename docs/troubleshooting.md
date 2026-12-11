@@ -12,28 +12,27 @@ zapret-lite doctor
 ## Служба не запускается
 
 ```sh
-journalctl -u zapret -n 50
+journalctl -u zapret2 -n 50
 ```
 
 Частые причины:
 
-**Не загружен `nfnetlink_queue`.** Без него nfqws не получит ни одного
+**Не загружен `nfnetlink_queue`.** Без него nfqws2 не получит ни одного
 пакета.
 
 ```sh
 sudo modprobe nfnetlink_queue
-echo nfnetlink_queue | sudo tee /etc/modules-load.d/zapret.conf
+echo nfnetlink_queue | sudo tee /etc/modules-load.d/zapret2.conf
 ```
 
 **Нет nftables или iptables.** Установите один из них пакетным
 менеджером своего дистрибутива.
 
-**Порт очереди занят другим процессом.** Проверьте, не запущен ли второй
-экземпляр zapret: `ss -tulpn | grep nfqws` и `systemctl status zapret`.
+**Очередь занята.** Проверьте `sudo cat /proc/net/netfilter/nfnetlink_queue` и `systemctl status zapret2`. По умолчанию используется очередь 300.
 
 ## Обход перестал работать сам по себе
 
-Если nfqws упал, служба **не считается упавшей**: у неё `Type=forking`
+Если nfqws2 упал, служба **не считается упавшей**: у неё `Type=forking`
 без главного PID, systemd следит за cgroup, и опустевшая cgroup для
 него — штатное завершение. Поэтому drop-in задаёт `Restart=always`, а
 не `on-failure`: последний на успешное завершение не реагирует.
@@ -41,16 +40,16 @@ echo nfnetlink_queue | sudo tee /etc/modules-load.d/zapret.conf
 Проверить, что перезапуск работает:
 
 ```sh
-sudo pkill -x nfqws
+sudo pkill -x nfqws2
 sleep 8
-systemctl status zapret     # должна быть active (running)
+systemctl status zapret2     # должна быть active (running)
 ```
 
 ## Служба работает, но обхода нет
 
 **Сначала проверьте, не виртуальная ли машина.** VMware и VirtualBox с
 внутренним NAT ломают большинство техник обхода: DPI видит не то, что
-отправил nfqws. Можно перебрать все двадцать стратегий и не получить
+отправил nfqws2. Можно перебрать все стратегии и не получить
 результата, причём ни одна из них не виновата.
 
 ```sh
@@ -127,7 +126,7 @@ sudo zapret-lite ipset none
 echo 'example.com' | sudo tee -a /etc/zapret-lite/lists/list-general-user.txt
 ```
 
-Перезапуск не нужен: nfqws перечитает файл сам.
+Перезапуск не нужен: nfqws2 перечитает файл сам.
 
 Обратная ситуация — сайт сломался из-за обхода — решается исключением:
 
@@ -136,21 +135,21 @@ echo 'example.com' | sudo tee -a /etc/zapret-lite/lists/list-exclude-user.txt
 ```
 
 **Не оставляйте эти файлы пустыми.** Пустой список означает не «ничего»,
-а «без ограничений»: nfqws может снять фильтрацию целиком и начать
+а «без ограничений»: nfqws2 может снять фильтрацию целиком и начать
 обрабатывать все домены подряд. Оставьте хотя бы строку-заглушку.
 
 ## Установщик отказывается работать
 
-**«config изменён вручную»** — вы правили `/opt/zapret/config`, а он
+**«config изменён вручную»** — вы правили `/opt/zapret2/config`, а он
 генерируется. Перенесите правки в `/etc/zapret-lite/local.conf` и
 повторите. Если правки не нужны, `--force` сделает копию и перезапишет.
 
 **«манифест не сходится»** — архив повреждён или изменён. Скачайте
 заново и сверьте контрольную сумму из релиза.
 
-**«в комплекте нет бинарников zapret»** — вы ставите из дерева
+**«в комплекте нет бинарников zapret2»** — вы ставите из дерева
 репозитория. Бинарники в git не хранятся, они добавляются при сборке
-релиза. Возьмите комплект со страницы Releases или соберите zapret сами
+релиза. Возьмите комплект со страницы Releases или соберите zapret2 сами
 (см. ниже).
 
 ## «install_bin.sh не нашёл бинарник»
@@ -164,10 +163,10 @@ echo 'example.com' | sudo tee -a /etc/zapret-lite/lists/list-exclude-user.txt
 ```sh
 sudo apt-get install make gcc zlib1g-dev libcap-dev \
                      libnetfilter-queue-dev libmnl-dev libsystemd-dev
-git clone https://github.com/bol-van/zapret /tmp/zapret
-cd /tmp/zapret && git checkout 87e058624c72863db53bdaf7fb6f16576dddb6ab
+git clone https://github.com/bol-van/zapret2 /tmp/zapret2
+cd /tmp/zapret2 && git checkout 87e058624c72863db53bdaf7fb6f16576dddb6ab
 make systemd
-cp -r binaries/my <каталог-комплекта>/zapret/binaries/
+cp -r binaries/my <каталог-комплекта>/zapret2/binaries/
 ```
 
 Затем повторите установку. Список пакетов взят из инструкции апстрима;
@@ -200,7 +199,7 @@ sudo zapret-lite fwtype iptables
 меняет сохранённое значение при неудаче.
 
 **Режиму iptables нужен пакет `ipset`.** Апстрим перечисляет их вместе
-(`common/installer.sh:633`), а скрипт создания списков вызывает
+(`common/installer.sh`), а скрипт создания списков вызывает
 `ipset -! restore`. В Debian, Ubuntu и Mint `ipset` по умолчанию не
 установлен, и без него служба стартует, а правила не применяются —
 выглядит это как «переключил, но ничего не изменилось».
@@ -230,7 +229,7 @@ sudo dnf install iptables ipset        # Fedora, RHEL
 уперлись:
 
 ```sh
-sudo systemctl reset-failed zapret
+sudo systemctl reset-failed zapret2
 sudo zapret-lite restart
 ```
 
@@ -248,7 +247,7 @@ sudo zapret-lite auto-restart off     # по умолчанию
 счётчики `connbytes` сбрасываются — соединение, начатое до перезапуска,
 продолжится без обработки.
 
-Падение nfqws он не лечит: этим занимается `Restart=always` в юните.
+Падение nfqws2 он не лечит: этим занимается `Restart=always` в юните.
 Если обход со временем портится, причина скорее в стратегии или в
 устаревшем списке адресов, и таймер её замаскирует, а не устранит.
 
@@ -256,15 +255,15 @@ sudo zapret-lite auto-restart off     # по умолчанию
 
 ```sh
 zapret-lite doctor
-systemctl status zapret
+systemctl status zapret2
 ```
 
-Если служба активна, nfqws подключён к очереди и правила на месте —
+Если служба активна, nfqws2 подключён к очереди и правила на месте —
 перезапуск не поможет, и дело в стратегии.
 
 ## Слишком много сетевых интерфейсов
 
-По умолчанию zapret обрабатывает трафик на всех интерфейсах. На машине
+По умолчанию zapret2 обрабатывает трафик на всех интерфейсах. На машине
 с docker, WireGuard и мостами это лишняя работа, а иногда и вред:
 правила цепляют трафик, которому обход не нужен.
 
@@ -286,7 +285,7 @@ sudo zapret-lite wan-iface eth0
 Посмотреть список интерфейсов и текущий выбор: `zapret-lite wan-iface`
 без аргументов.
 
-Под капотом это `IFACE_WAN` апстрима: правила nfqws получают привязку
+Под капотом это `IFACE_WAN` апстрима: правила nfqws2 получают привязку
 `oifname @wanif` (`common/nft.sh`, `_nft_fw_nfqws_post4`).
 
 Перед первой установкой стоит снять снимок и сверить его после удаления:
@@ -298,17 +297,17 @@ sudo iptables-save > /tmp/after
 diff /tmp/before /tmp/after                # должно быть пусто
 ```
 
-Если после удаления остаются правила zapret, значит служба была
+Если после удаления остаются правила zapret2, значит служба была
 остановлена не через `uninstall.sh`, а файлы уже снесены. Восстановить
 можно так: поставить заново, остановить службу штатно, потом удалять.
 
-Отдельно про nftables: сам zapret снимает только цепочки, а пустую
-`table inet zapret` с сетами оставляет — функция `nft_del_table()` в его
+Отдельно про nftables: сам zapret2 снимает только цепочки, а пустую
+`table inet zapret2` с сетами оставляет — функция `nft_del_table()` в его
 `common/nft.sh` определена, но не вызывается. `uninstall.sh` убирает её
 сам, но только если цепочек в ней уже нет. Вручную:
 
 ```sh
-sudo nft delete table inet zapret
+sudo nft delete table inet zapret2
 ```
 
 ## Ничего не помогло
@@ -318,7 +317,7 @@ sudo nft delete table inet zapret
 ```sh
 zapret-lite status
 zapret-lite doctor
-journalctl -u zapret -n 100 --no-pager
+journalctl -u zapret2 -n 100 --no-pager
 nft list ruleset 2>/dev/null | head -50
 ```
 

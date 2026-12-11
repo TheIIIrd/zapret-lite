@@ -49,17 +49,17 @@ run() {
 # =====================================================================
 zl_step "Остановка службы"
 
-if zl_manage_systemd && systemctl list-unit-files zapret.service >/dev/null 2>&1; then
-	# ExecStop у zapret.service вызывает init.d/sysv/zapret stop, который
+if zl_manage_systemd && [ -f "$ZL_OWNED_MARKER" ] && systemctl list-unit-files zapret2.service >/dev/null 2>&1; then
+	# ExecStop у zapret2.service вызывает init.d/sysv/zapret2 stop, который
 	# снимает свои правила. Останавливаем ДО удаления файлов, иначе
 	# снимать правила будет нечем и они останутся в системе.
-	if systemctl is-active --quiet zapret 2>/dev/null; then
-		run systemctl stop zapret || zl_warn "остановка вернула ошибку, продолжаю"
+	if systemctl is-active --quiet zapret2 2>/dev/null; then
+		run systemctl stop zapret2 || zl_die "Не удалось остановить zapret2. Удаление отменено."
 		zl_info "служба остановлена, правила сняты"
 	else
 		zl_info "служба не была запущена"
 	fi
-	run systemctl disable zapret >/dev/null 2>&1 || true
+	run systemctl disable zapret2 >/dev/null 2>&1 || true
 else
 	zl_info "служба не зарегистрирована"
 fi
@@ -70,20 +70,20 @@ fi
 #
 # zapret_unapply_firewall_nft() снимает только цепочки: nft_del_table()
 # в common/nft.sh определена, но не вызывается ниоткуда. После остановки
-# остаётся пустая "table inet zapret" с сетами. Сама по себе она
-# безвредна, но мы сейчас удалим /opt/zapret, и снять её будет уже нечем.
+# остаётся пустая "table inet zapret2" с сетами. Сама по себе она
+# безвредна, но мы сейчас удалим /opt/zapret2, и снять её будет уже нечем.
 zl_step "Очистка таблицы nftables"
 
-if zl_have nft && nft list table inet zapret >/dev/null 2>&1; then
-	if nft -t list table inet zapret 2>/dev/null | grep -q '^[[:space:]]*chain '; then
-		zl_warn "в таблице inet zapret остались цепочки - не трогаю её"
-		zl_warn "Похоже, служба не остановилась штатно. Проверьте: nft list table inet zapret"
+if zl_manage_systemd && [ -f "$ZL_OWNED_MARKER" ] && zl_have nft && nft list table inet zapret2 >/dev/null 2>&1; then
+	if nft -t list table inet zapret2 2>/dev/null | grep -q '^[[:space:]]*chain '; then
+		zl_warn "в таблице inet zapret2 остались цепочки - не трогаю её"
+		zl_warn "Похоже, служба не остановилась штатно. Проверьте: nft list table inet zapret2"
 	else
-		run nft delete table inet zapret
-		zl_info "пустая таблица inet zapret удалена"
+		run nft delete table inet zapret2
+		zl_info "пустая таблица inet zapret2 удалена"
 	fi
 else
-	zl_info "таблицы inet zapret нет"
+	zl_info "таблицы inet zapret2 нет"
 fi
 
 # =====================================================================
@@ -106,27 +106,21 @@ run rm -f "$ZL_SYSTEMD_DIR/zapret-lite-check-update.service" \
           "$ZL_SYSTEMD_DIR/zapret-lite-restart.timer"
 run rm -f "$ZL_SYSTEMD_DIR/zapret-lite-restart.timer.d/interval.conf"
 run rmdir "$ZL_SYSTEMD_DIR/zapret-lite-restart.timer.d" 2>/dev/null || true
-run rm -f "$ZL_SYSTEMD_DIR/zapret.service"
-run rm -f "$ZL_SYSTEMD_DIR/zapret.service.d/10-zapret-lite.conf"
-run rmdir "$ZL_SYSTEMD_DIR/zapret.service.d" 2>/dev/null || true
-# На случай, если раньше ставился install_easy.sh апстрима.
-run rm -f "$ZL_SYSTEMD_DIR/zapret-list-update.service" \
-          "$ZL_SYSTEMD_DIR/zapret-list-update.timer"
+if [ -f "$ZL_OWNED_MARKER" ]; then
+	run rm -f "$ZL_SYSTEMD_DIR/zapret2.service"
+	run rm -f "$ZL_SYSTEMD_DIR/zapret2.service.d/10-zapret-lite.conf"
+	run rmdir "$ZL_SYSTEMD_DIR/zapret2.service.d" 2>/dev/null || true
+fi
+
 [ "$DRY_RUN" = 1 ] || ! zl_manage_systemd || systemctl daemon-reload
-zl_info "юниты удалены"
-
-# =====================================================================
-# 3. Файлы
-# =====================================================================
 zl_step "Удаление файлов"
-
 run rm -f "$ZL_BIN/zapret-lite"
 run rm -rf "$ZL_BASE"
 run rm -rf "$ZL_PREFIX/var/lib/zapret-lite"
 zl_info "$ZL_BASE удалён"
 
-# /opt/zapret сносим только если ставили его мы. Пользователь мог
-# поставить zapret самостоятельно до нас, и снести чужую установку -
+# /opt/zapret2 сносим только если ставили его мы. Пользователь мог
+# поставить zapret2 самостоятельно до нас, и снести чужую установку -
 # худшее, что может сделать деинсталлятор.
 if [ -f "$ZL_OWNED_MARKER" ]; then
 	run rm -rf "$ZL_ZAPRET_DIR"
@@ -147,6 +141,6 @@ fi
 
 zl_step "Готово"
 printf '  Проверьте, что правила снялись:\n'
-printf '    nft list ruleset | grep -i zapret\n'
-printf '    iptables-save | grep -i zapret\n'
+printf '    nft list ruleset | grep -i zapret2\n'
+printf '    iptables-save | grep -i zapret2\n'
 printf '  Вывод должен быть пустым.\n'

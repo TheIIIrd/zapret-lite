@@ -16,7 +16,7 @@
 set -eu
 
 PREFIX="${1:-}"
-NS=zapret-lite-test
+NS=zapret-lite-test-$$
 FAIL=0
 
 ok()  { printf '  [ + ] %s\n' "$*"; }
@@ -24,10 +24,10 @@ bad() { printf '  [ - ] %s\n' "$*"; FAIL=$((FAIL + 1)); }
 
 [ -n "$PREFIX" ] || { echo "укажите префикс установки" >&2; exit 1; }
 [ "$(id -u)" = 0 ] || { echo "нужен root: создаётся сетевой namespace" >&2; exit 1; }
-[ -x "$PREFIX/opt/zapret/init.d/sysv/zapret" ] \
-	|| { echo "в $PREFIX нет установленного zapret" >&2; exit 1; }
+[ -x "$PREFIX/opt/zapret2/init.d/sysv/zapret2" ] \
+	|| { echo "в $PREFIX нет установленного zapret2" >&2; exit 1; }
 
-ZAPRET_BASE="$PREFIX/opt/zapret"
+ZAPRET_BASE="$PREFIX/opt/zapret2"
 ZAPRET_CONFIG="$ZAPRET_BASE/config"
 export ZAPRET_BASE ZAPRET_CONFIG
 
@@ -48,10 +48,10 @@ ns_reset() {
 zapret_do() {
 	# $1 - start | stop
 	timeout 180 ip netns exec "$NS" \
-		sh "$ZAPRET_BASE/init.d/sysv/zapret" "$1" >/dev/null 2>&1 || true
+		sh "$ZAPRET_BASE/init.d/sysv/zapret2" "$1" >/dev/null 2>&1 || true
 }
 
-nft_chains()  { timeout 60 ip netns exec "$NS" nft -t list table inet zapret 2>/dev/null | grep -c 'chain ' || true; }
+nft_chains()  { timeout 60 ip netns exec "$NS" nft -t list table inet zapret2 2>/dev/null | grep -c 'chain ' || true; }
 ipt_rules()   { timeout 60 ip netns exec "$NS" iptables-save 2>/dev/null | grep -c NFQUEUE || true; }
 ipt6_rules()  { timeout 60 ip netns exec "$NS" ip6tables-save 2>/dev/null | grep -c NFQUEUE || true; }
 

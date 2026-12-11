@@ -22,7 +22,7 @@ setup() {
 
 @test "конфиг загружается и все пути из него существуют" {
 	install_pkg "$PKG_A" --strategy general-alt11
-	run load_config 'set -- $NFQWS_OPT
+	run load_config 'set -- $NFQWS2_OPT
 		miss=0
 		for a in "$@"; do
 			case "$a" in *=/*) p=${a#*=}; [ -e "$p" ] || miss=$((miss+1));; esac
@@ -36,7 +36,7 @@ setup() {
 @test "выбранная стратегия попадает в конфиг" {
 	install_pkg "$PKG_A" --strategy general-alt5
 	# ALT5 отличается числом профилей от остальных - хороший маркер.
-	run load_config 'echo "$NFQWS_ENABLE"'
+	run load_config 'echo "$NFQWS2_ENABLE"'
 	[ "$output" = "1" ]
 	run zl status
 	[[ "$output" == *"general-alt5"* ]]
@@ -143,14 +143,14 @@ setup() {
 	[[ "$output" == *"нет в поколении"* ]]
 }
 
-@test "конфиг отключает nfqws, если стратегия недоступна" {
+@test "конфиг отключает nfqws2, если стратегия недоступна" {
 	build_pkg "$PKG_B" 1.10.2 72.13
 	install_pkg "$PKG_A"
 	install_pkg "$PKG_B"
 	zl use general-alt13
 	zl rollback || true
 
-	run load_config 'echo "enable=$NFQWS_ENABLE"'
+	run load_config 'echo "enable=$NFQWS2_ENABLE"'
 	[[ "$output" == *"enable=0"* ]]
 }
 
@@ -182,4 +182,60 @@ setup() {
 	# current и previous обязаны уцелеть
 	[ -d "$(readlink -f "$ZL_PREFIX/opt/zapret-lite/current")" ]
 	[ -d "$(readlink -f "$ZL_PREFIX/opt/zapret-lite/previous")" ]
+}
+
+@test "старый zapret блокирует установку до записи файлов" {
+	mkdir -p "$ZL_PREFIX/opt/zapret"
+	echo old >"$ZL_PREFIX/opt/zapret/config"
+	run install_pkg "$PKG_A"
+	[ "$status" -ne 0 ]
+	[[ "$output" == *zapret1* ]]
+	[ "$(cat "$ZL_PREFIX/opt/zapret/config")" = old ]
+	[ ! -e "$ZL_PREFIX/opt/zapret2" ]
+}
+
+@test "оставшийся drop-in zapret1 блокирует установку" {
+	mkdir -p "$ZL_PREFIX/etc/systemd/system/zapret.service.d"
+	touch "$ZL_PREFIX/etc/systemd/system/zapret.service.d/10-zapret-lite.conf"
+	run install_pkg "$PKG_A"
+	[ "$status" -ne 0 ]
+	[[ "$output" == *zapret1* ]]
+	[ ! -d "$ZL_PREFIX/opt/zapret2" ]
+}
+
+@test "автоопределение использует выбор движка во всех командах" {
+	echo 'linux_fwtype() { FWTYPE=iptables; }' >"$PKG_A/zapret2/common/fwtype.sh"
+	python3 "$REPO/tools/make-package-manifest.py" "$PKG_A"
+	run install_pkg "$PKG_A"
+	[ "$status" -eq 0 ]
+	[[ "$output" == *"Firewall       : iptables (автоопределение)"* ]]
+	for cmd in status doctor; do
+		run zl "$cmd"
+		[ "$status" -eq 0 ]
+		[[ "$output" == *"iptables (авто"* ]]
+	done
+}
+
+@test "local.conf имеет приоритет в сводке, status и doctor" {
+	install_pkg "$PKG_A"
+	echo 'FWTYPE=iptables' >"$ZL_PREFIX/etc/zapret-lite/local.conf"
+	run install_pkg "$PKG_A" --fwtype nftables
+	[ "$status" -eq 0 ]
+	[[ "$output" == *"Firewall       : iptables (local.conf)"* ]]
+	for cmd in status doctor; do
+		run zl "$cmd"
+		[[ "$output" == *iptables* ]]
+	done
+}
+
+@test "ошибка doctor после запуска исключает сообщение об успехе" {
+	echo 'zl_manage_systemd() { return 0; }' >>"$PKG_A/lib/common.sh"
+	printf '#!/bin/sh\n[ "$1" != is-active ]\n' >"$BATS_TEST_TMPDIR/fakebin/systemctl"
+	chmod +x "$BATS_TEST_TMPDIR/fakebin/systemctl"
+	printf '#!/bin/sh\necho "called $1"\nexit 1\n' >"$PKG_A/bin/zapret-lite"
+	python3 "$REPO/tools/make-package-manifest.py" "$PKG_A"
+	run install_pkg "$PKG_A"
+	[ "$status" -ne 0 ]
+	[[ "$output" == *"called doctor"* ]]
+	[[ "$output" != *"Готово"* ]]
 }

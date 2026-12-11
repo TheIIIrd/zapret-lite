@@ -5,11 +5,14 @@ on:
   pull_request:
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
   lint:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
 
       # Первым делом: всё ли вообще доехало до репозитория. Один
       # недостающий каталог иначе превращается в полсотни непонятных
@@ -54,13 +57,13 @@ jobs:
         run: |
           shellcheck -x -s sh -e SC2329 --severity=warning \
             install.sh uninstall.sh bin/zapret-lite lib/common.sh \
-            tests/vm-check.sh tests/firewall-netns.sh
+            tests/vm-check.sh tests/firewall-netns.sh tests/check-strategies.sh tools/build-package.sh
           echo "--- замечания уровня info (не влияют на результат):"
           shellcheck -x -s sh -e SC2329 \
             install.sh uninstall.sh bin/zapret-lite lib/common.sh || true
 
       - name: Проверить синтаксис в dash
-        # Конфиги и init-скрипт zapret читаются через /bin/sh. На Debian
+        # Конфиги и init-скрипт zapret2 читаются через /bin/sh. На Debian
         # и Ubuntu это dash, поэтому bash-измы должны падать здесь, а не
         # у пользователя.
         run: |
@@ -74,14 +77,14 @@ jobs:
           sudo install -m755 bin/zapret-lite /usr/local/bin/zapret-lite
           systemd-analyze verify systemd/zapret-lite-check-update.service
           systemd-analyze verify systemd/zapret-lite-check-update.timer
-          mkdir -p /tmp/u/zapret.service.d
-          cp systemd/10-zapret-lite.conf /tmp/u/zapret.service.d/
+          mkdir -p /tmp/u/zapret2.service.d
+          cp systemd/10-zapret-lite.conf /tmp/u/zapret2.service.d/
           # Заглушка обязана повторять тип настоящего юнита апстрима:
           # Restart=always запрещён для Type=oneshot, и на заглушке с
           # неверным типом проверка упала бы на ровном месте.
           printf '[Unit]\nDescription=t\n[Service]\nType=forking\nExecStart=/bin/true\n' \
-            > /tmp/u/zapret.service
-          systemd-analyze verify /tmp/u/zapret.service
+            > /tmp/u/zapret2.service
+          systemd-analyze verify /tmp/u/zapret2.service
 
       - name: Python
         run: |
@@ -114,81 +117,21 @@ jobs:
   strategies:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
 
-      - name: Собрать nfqws из запиненного zapret
-        # Нужен настоящий бинарник: единственная надёжная проверка
-        # стратегии - это её разбор самим движком через --dry-run.
+      - name: Проверить все стратегии официальным бинарником
         run: |
           sudo apt-get update -qq
-          # Список пакетов - тот, что называет сам апстрим
-          # (install_bin.sh:139). libmnl-dev обязателен: nfq/Makefile:16
-          # линкует -lmnl, и без него сборка падает на #include.
-          sudo apt-get install -y -qq make gcc zlib1g-dev libcap-dev \
-            libnetfilter-queue-dev libmnl-dev libsystemd-dev
-          ZAPRET_REF="$(sed -n 's/^zapret_ref=//p' vendor/zapret/zapret.lock)"
-          if [ "$ZAPRET_REF" = FILL_ME ]; then
-            echo "::error::vendor/zapret/zapret.lock: заполните zapret_ref"
-            echo "  git ls-remote https://github.com/bol-van/zapret refs/tags/v72.13"
-            exit 1
-          fi
-          git clone --quiet https://github.com/bol-van/zapret /tmp/zapret
-          git -C /tmp/zapret checkout --quiet "$ZAPRET_REF"
-          # Собираем из исходников, а не берём релизный бинарник: для
-          # --dry-run важно, чтобы движок соответствовал ровно тому
-          # коммиту, из которого порождён nfqws-options.txt.
-          echo "собран из $(git -C /tmp/zapret rev-parse HEAD)"
-          # Цель systemd, а не all: она добавляет -DUSE_SYSTEMD и
-          # sd_notify(READY=1), без которого Type=notify не работает
-          # (docs/readme.md, "Установка под systemd").
-          make -C /tmp/zapret systemd
-          test -x /tmp/zapret/binaries/my/nfqws
-          # make systemd складывает результат именно сюда, и этот же
-          # каталог install_bin.sh проверяет первым в ARCHLIST.
-          echo "NFQWS=/tmp/zapret/binaries/my/nfqws" >> "$GITHUB_ENV"
-
-      - name: Список опций совпадает с движком
-        # nfqws-options.txt порождается из исходников. Если он разъехался
-        # с запиненным zapret, конвертер валидирует по вчерашним данным.
-        run: |
-          sed -n '/static const struct option long_options\[\]/,/^};/p' \
-            /tmp/zapret/nfq/nfqws.c | grep -oP '\{"\K[a-z0-9-]+' \
-            | sort -u > /tmp/opts.txt
-          diff -u tools/nfqws-options.txt /tmp/opts.txt
-
-      - name: Каждая стратегия проходит nfqws --dry-run
-        run: |
-          fail=0
-          for f in strategies/*.conf; do
-            out=$(
-              ZAPRET_FAKE_DIR="$PWD/vendor/flowseal/fake"
-              ZAPRET_LISTS_DIR="$PWD/vendor/flowseal/lists"
-              ZAPRET_LOCAL_LISTS_DIR="$PWD/vendor/flowseal/lists"
-              GAME_FILTER_TCP=12
-              GAME_FILTER_UDP=12
-              # Пользовательские списки в репозитории не лежат: они
-              # создаются при установке. Для проверки хватает пустышек.
-              mkdir -p /tmp/ul
-              for u in list-general-user list-exclude-user ipset-exclude-user; do
-                printf 'example.invalid\n' > "/tmp/ul/$u.txt"
-              done
-              ZAPRET_LOCAL_LISTS_DIR=/tmp/ul
-              cp "$PWD"/vendor/flowseal/lists/ipset-all.full.txt /tmp/ul/ipset-all.txt
-              . "$f"
-              # shellcheck disable=SC2086
-              $NFQWS --dry-run --qnum=200 $NFQWS_OPT 2>&1
-            ) || { echo "[ - ] $f"; echo "$out" | tail -3; fail=1; }
-          done
-          [ "$fail" = 0 ] || exit 1
-          echo "[ + ] все стратегии приняты движком"
-
-      - name: Манифест vendor сходится
-        run: cd vendor/flowseal && sha256sum -c MANIFEST.sha256 --quiet
+          sudo apt-get install -y nftables
+          sh tools/build-package.sh /tmp/pkg
+          ZL_PREFIX=/tmp/zlroot sh /tmp/pkg/install.sh
+          sh tests/check-strategies.sh /tmp/zlroot
+          (cd vendor/flowseal && sha256sum -c MANIFEST.sha256)
 
   tests:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
 
       - name: Установить bats
         run: |
@@ -202,17 +145,12 @@ jobs:
       - name: bats
         # Тесты ставят всё в префикс, поэтому root не нужен и настоящая
         # система не затрагивается.
-        run: bats tests/
+        shell: bash
+        run: bats tests/ | tee /tmp/bats.log
 
       - name: Пропущенные тесты
-        # Тест, который пропускается всегда и везде, - это отсутствующий
-        # тест с зелёной галочкой. Один такой уже находился: он не
-        # проверял то, что обещал названием. В CI (не root) должен
-        # пропускаться ровно один - тот, которому нужен обычный
-        # пользователь, и он здесь как раз выполняется.
         run: |
-          bats tests/ 2>&1 | grep '# skip' || true
-          n=$(bats tests/ 2>&1 | grep -c '# skip' || true)
+          n=$(grep -c '# skip' /tmp/bats.log || true)
           echo "пропущено: $n"
           [ "$n" -le 1 ] || { echo "::error::слишком много пропусков"; exit 1; }
 
@@ -238,7 +176,7 @@ jobs:
     # "ip netns", который изолирует проверку от сети самого runner'а.
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
 
       - name: Зависимости
         run: |
@@ -247,36 +185,15 @@ jobs:
           sudo apt-get update -qq
           # ipset нужен режиму iptables: create_ipset.sh вызывает
           # "ipset -! restore", и без него правила не применяются.
-          sudo apt-get install -y -qq make gcc zlib1g-dev libcap-dev \
-            libnetfilter-queue-dev libmnl-dev libsystemd-dev \
-            nftables iptables ipset iproute2
+          sudo apt-get install -y -qq nftables iptables ipset iproute2
 
-      - name: Собрать nfqws и комплект
+      - name: Установить комплект в префикс
         run: |
-          set -eu
-          ZAPRET_REF=$(sed -n 's/^zapret_ref=//p' vendor/zapret/zapret.lock)
-          git clone --quiet https://github.com/bol-van/zapret /tmp/zapret
-          git -C /tmp/zapret checkout --quiet "$ZAPRET_REF"
-          make -C /tmp/zapret systemd
+          sh tools/build-package.sh /tmp/pkg
+          ZL_PREFIX=/tmp/zlroot sh /tmp/pkg/install.sh
 
-          mkdir -p /tmp/pkg
-          cp -r bin lib config systemd strategies vendor tools \
-                install.sh uninstall.sh /tmp/pkg/
-          mkdir -p /tmp/pkg/zapret
-          ( cd /tmp/zapret && tar -cf - --exclude=./.git --exclude=./.github \
-              --exclude=./config . ) \
-            | tar -xf - -C /tmp/pkg/zapret
-          cp vendor/zapret/zapret.lock /tmp/pkg/zapret/
-
-          # Манифест строится и здесь: иначе установка идёт по пути "из
-          # дерева репозитория" и проверку целостности не исполняет
-          # вовсе, а именно она защищает strategies/*.conf - shell-код,
-          # читаемый от root.
-          python3 tools/make-package-manifest.py /tmp/pkg
-
-          # Установка в префикс: systemd не задействуется, служба не
-          # регистрируется, сеть runner'а не затрагивается.
-          ZL_PREFIX=/tmp/zlroot sh /tmp/pkg/install.sh --strategy general
+      - name: Инициализировать Lua без перехвата трафика в отдельном сетевом пространстве
+        run: sudo unshare --net env ZL_CHECK_LUA=init sh tests/check-strategies.sh /tmp/zlroot
 
       - name: Правила применяются и снимаются симметрично
         run: sudo sh tests/firewall-netns.sh /tmp/zlroot

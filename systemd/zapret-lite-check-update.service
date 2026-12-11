@@ -9,7 +9,7 @@ Type=oneshot
 ExecStart=/usr/local/bin/zapret-lite check-update
 
 # Ничего не применяет: сходить в сеть за номером версии и записать
-# один файл состояния. Поэтому здесь можно то, что для zapret.service
+# один файл состояния. Поэтому здесь можно то, что для zapret2.service
 # невозможно - он поднимает правила firewall и требует root.
 DynamicUser=yes
 StateDirectory=zapret-lite
