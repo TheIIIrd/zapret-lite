@@ -89,9 +89,7 @@ zl_step "Проверка системы"
 
 [ "$DRY_RUN" = 1 ] || zl_require_root
 
-case "$ZL_PREFIX" in
-	*[!A-Za-z0-9_./-]*|/|*/../*|*/..) zl_die "Недопустимый ZL_PREFIX" ;;
-esac
+[ "$DRY_RUN" = 1 ] || zl_lock
 if [ -n "$ZL_PREFIX" ]; then
 	zl_info "установка в префикс $ZL_PREFIX: systemd не задействуется"
 elif zl_systemd_ok; then
@@ -115,6 +113,9 @@ if [ -e "$ZL_PREFIX/opt/zapret" ] || [ -L "$ZL_PREFIX/opt/zapret" ] ||
    { zl_manage_systemd && systemctl is-active --quiet zapret.service 2>/dev/null; }; then
 	zl_die "Обнаружен zapret1. Сохраните списки и выполните uninstall.sh --purge из старого комплекта."
 fi
+for path in "$ZL_ETC/lists" "$ZL_BASE/lib" "$ZL_VERSIONS" "$ZL_ZAPRET_DIR/config" "$ZL_ETC"/* "$ZL_ETC/lists"/*; do
+	[ ! -L "$path" ] || zl_die "Символическая ссылка в настройках: $path"
+done
 if [ -L "$ZL_ZAPRET_DIR" ] || [ -L "$ZL_BASE" ] || [ -L "$ZL_ETC" ]; then
 	zl_die "Корневой каталог установки является символической ссылкой."
 fi
@@ -187,7 +188,7 @@ else
 fi
 if [ -n "$WAN_IFACE" ]; then
 	case "$WAN_IFACE" in
-		*[!A-Za-z0-9._@:-\ ]*) zl_die "--wan-iface: недопустимое имя интерфейса" ;;
+		*[!A-Za-z0-9._@:\ -]*) zl_die "--wan-iface: недопустимое имя интерфейса" ;;
 	esac
 fi
 
@@ -230,6 +231,15 @@ if [ -f "$SRC/vendor/flowseal/MANIFEST.sha256" ]; then
 	fi
 else
 	zl_die "нет vendor/flowseal/MANIFEST.sha256"
+fi
+
+GEN_ID="$(zl_generation_id "$SRC")"
+zl_valid_name "$GEN_ID" || zl_die "Недопустимое имя поколения"
+if [ -e "$ZL_ETC/ipset" ]; then
+	case "$(cat "$ZL_ETC/ipset")" in
+		loaded|none|any) ;;
+		*) zl_die "Недопустимый режим в $ZL_ETC/ipset" ;;
+	esac
 fi
 
 LOCAL_FW=$(zl_local_fwtype)
@@ -363,7 +373,6 @@ run sh -c "printf 'installed_by=zapret-lite\n' > '$ZL_ZAPRET_DIR/.zapret-lite-ow
 # =====================================================================
 # 5. Сборка поколения
 # =====================================================================
-GEN_ID="$(zl_generation_id "$SRC")"
 GEN_DIR="$ZL_VERSIONS/$GEN_ID"
 
 zl_step "Сборка поколения $GEN_ID"
@@ -406,7 +415,10 @@ if [ "$DRY_RUN" = 0 ]; then
 		rm -rf "$GEN_DIR.old"
 		mv -T "$GEN_DIR" "$GEN_DIR.old"
 	fi
-	mv -T "$STAGE" "$GEN_DIR"
+	if ! mv -T "$STAGE" "$GEN_DIR"; then
+		[ ! -d "$GEN_DIR.old" ] || mv -T "$GEN_DIR.old" "$GEN_DIR"
+		zl_die "не удалось установить поколение $GEN_ID"
+	fi
 	rm -rf "$GEN_DIR.old"
 else
 	printf '      would: посчитать манифест и переместить в %s\n' "$GEN_DIR"

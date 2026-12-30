@@ -634,7 +634,7 @@ PY
 	# вылезет.
 	local nosys="$BATS_TEST_TMPDIR/nosys" p c
 	mkdir -p "$nosys"
-	for c in sh dash cp mv rm ln find sed grep awk sort comm head tail cat \
+	for c in flock sh dash cp mv rm ln find sed grep awk sort comm head tail cat \
 	         cut mkdir rmdir chmod chown install sha256sum stat date \
 	         basename dirname readlink xargs ls du df tr wc id uname \
 	         mktemp nft python3 tar seq; do
@@ -761,7 +761,7 @@ PY
 @test "fwtype отказывает, если для режима не хватает команд" {
 	local nosys="$BATS_TEST_TMPDIR/noipset" p c
 	mkdir -p "$nosys"
-	for c in sh dash cp mv rm ln find sed grep awk sort comm head tail cat \
+	for c in flock sh dash cp mv rm ln find sed grep awk sort comm head tail cat \
 	         cut mkdir rmdir chmod chown install sha256sum stat date \
 	         basename dirname readlink xargs ls du df tr wc id uname \
 	         mktemp python3 tar seq nft; do
@@ -781,7 +781,7 @@ PY
 @test "установщик отказывает при недоступном типе firewall" {
 	local nosys="$BATS_TEST_TMPDIR/noipset2" p c
 	mkdir -p "$nosys"
-	for c in sh dash cp mv rm ln find sed grep awk sort comm head tail cat \
+	for c in flock sh dash cp mv rm ln find sed grep awk sort comm head tail cat \
 	         cut mkdir rmdir chmod chown install sha256sum stat date \
 	         basename dirname readlink xargs ls du df tr wc id uname \
 	         mktemp python3 tar seq nft; do
@@ -824,7 +824,7 @@ PY
 	# работающего обхода.
 	local nosys="$BATS_TEST_TMPDIR/nodeps" p c fresh
 	mkdir -p "$nosys"
-	for c in sh dash cp mv rm ln find sed grep awk sort comm head tail cat \
+	for c in flock sh dash cp mv rm ln find sed grep awk sort comm head tail cat \
 	         cut mkdir rmdir chmod chown install sha256sum stat date \
 	         basename dirname readlink xargs ls du df tr wc id uname \
 	         mktemp python3 tar seq iptables ip6tables; do
