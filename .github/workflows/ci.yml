@@ -2,6 +2,8 @@ name: ci
 
 on:
   push:
+    branches: ["**"]
+  workflow_call:
   pull_request:
   workflow_dispatch:
 
@@ -30,8 +32,10 @@ jobs:
             [ -e "$p" ] || { echo "::error::в репозитории нет $p"; missing=1; }
           done
           for d in strategies vendor/flowseal/fake vendor/flowseal/lists; do
-            [ -d "$d" ] && [ -n "$(ls -A "$d")" ] \
-              || { echo "::error::каталог $d пуст или отсутствует"; missing=1; }
+            if [ ! -d "$d" ] || [ -z "$(ls -A "$d")" ]; then
+              echo "::error::каталог $d пуст или отсутствует"
+              missing=1
+            fi
           done
           if [ "$missing" = 1 ]; then
             echo "::error::Проверьте .gitignore: git check-ignore -v <путь>"
@@ -92,6 +96,7 @@ jobs:
           # Без || true: замечания, которые никто не читает, - это шум,
           # а не проверка.
           ruff check tools/
+          python3 tools/check-lists.py vendor/flowseal/lists
           python3 -m py_compile tools/*.py
 
       - name: Манифест комплекта строится и сходится
@@ -160,7 +165,7 @@ jobs:
         # дефектов.
         run: |
           for f in tests/lib.bats tests/converter.bats \
-                   tests/install.bats tests/manager.bats \
+                   tests/install.bats tests/manager.bats tests/recovery.bats \
                    tests/firewall-netns.sh tests/vm-check.sh; do
             [ -s "$f" ] || { echo "::error::нет $f"; exit 1; }
           done

@@ -161,9 +161,12 @@ cmd_use() {
 	local name
 	name="${1:?укажите стратегию: zapret-lite use <имя>}"
 	zl_require_root
+	zl_lock
 	zl_valid_name "$name" || zl_die "недопустимое имя: $name"
 	[ -r "$ZL_CURRENT/strategies/$name.conf" ] \
 		|| zl_die "нет стратегии '$name' в текущем поколении. Список: zapret-lite list"
+
+	zl_verify_manifest "$ZL_CURRENT" strict || zl_die "повреждено текущее поколение"
 
 	# Смена стратегии меняет NFQWS2_PORTS_*. В режиме iptables правила
 	# снимаются по списку портов из текущего конфига, поэтому менять
@@ -173,23 +176,32 @@ cmd_use() {
 }
 
 cmd_rollback() {
-	local target cur strat was_active
+	local target cur strat was_active prev
+	zl_require_root
+	zl_lock
+	prev=$(zl_generation_previous 2>/dev/null) || prev=
 	cur=$(zl_generation_current 2>/dev/null) || cur=
 
 	if [ $# -gt 0 ]; then
 		target="$1"
 	else
-		target=$(zl_generation_previous 2>/dev/null) \
+		target="$prev"
+		[ -n "$target" ] \
 			|| zl_die "нет предыдущего поколения. Список: zapret-lite generations"
 	fi
 
-	zl_require_root
 	zl_valid_name "$target" || zl_die "недопустимое имя поколения: $target"
 	[ "$target" = "$cur" ] && zl_die "поколение $target уже текущее"
 
 	[ -d "$ZL_VERSIONS/$target/lua" ] || zl_die "несовместимое поколение: $target"
-	zl_verify_manifest "$ZL_VERSIONS/$target" || zl_die "повреждено поколение: $target"
+	[ ! -L "$ZL_VERSIONS/$target" ] || zl_die "ссылка вместо поколения"
+	zl_verify_manifest "$ZL_VERSIONS/$target" strict || zl_die "повреждено поколение: $target"
 	zl_info "откат: $cur -> $target"
+
+	strat=$(current_strategy)
+	if ! zl_valid_name "$strat" || [ ! -f "$ZL_VERSIONS/$target/strategies/$strat.conf" ]; then
+		zl_die "стратегии '$strat' нет в поколении $target. Выберите общую стратегию до отката."
+	fi
 
 	# Останавливаем ДО переключения поколения: у нового поколения могут
 	# быть другие порты, и снятие правил по ним оставило бы старые
@@ -200,30 +212,26 @@ cmd_rollback() {
 		systemctl stop zapret2 || zl_die "не удалось остановить службу; откат отменён"
 	fi
 
-	zl_generation_switch "$target" || exit 1
-
-	# Списки и фейки поехали назад вместе с поколением, значит и
-	# ipset-all.txt надо пересобрать из источника отката.
-	zl_apply_ipset_mode >/dev/null || exit 1
-	zl_info "ipset-all.txt пересобран из $target"
-
-	# Стратегия могла существовать только в новой версии.
-	strat=$(current_strategy)
-	if [ -n "$strat" ] && [ ! -r "$ZL_CURRENT/strategies/$strat.conf" ]; then
-		zl_warn "стратегии '$strat' нет в поколении $target."
-		zl_warn "Выберите другую: zapret-lite list && zapret-lite use <имя>"
-	fi
-
-	[ "$was_active" = 1 ] && systemctl reset-failed zapret2 >/dev/null 2>&1
-	if [ "$was_active" = 1 ] && ! systemctl start zapret2; then
-		zl_error "служба не запустилась. Смотрите: journalctl -u zapret2 -n 50"
+	if zl_generation_switch "$target" && zl_apply_ipset_mode >/dev/null &&
+	   { [ "$was_active" = 0 ] || zl_start; }; then
+		zl_info "ipset-all.txt пересобран из $target"
+	else
+		zl_error "откат не удался, восстанавливаю $cur"
+		zl_valid_name "$cur" && zl_generation_switch "$cur" && zl_apply_ipset_mode >/dev/null ||
+			zl_die "не удалось восстановить поколение, проверьте zapret-lite doctor"
+		if [ -n "$prev" ]; then
+			ln -sfn "$ZL_VERSIONS/$prev" "$ZL_PREVIOUS"
+		else
+			rm -f "$ZL_PREVIOUS"
+		fi
+		[ "$was_active" = 0 ] || zl_start || zl_error "не удалось запустить zapret2"
 		return 1
 	fi
 	zl_info "откат завершён. Вернуться: zapret-lite rollback $cur"
 }
 
 cmd_ipset() {
-	local mode
+	local mode old
 	if [ $# -eq 0 ]; then
 		printf 'Текущий режим: %s\n' "$(read_state "$ZL_ETC/ipset" loaded)"
 		cat <<'EOF'
@@ -242,9 +250,13 @@ EOF
 	esac
 
 	zl_require_root
-	printf '%s\n' "$mode" >"$ZL_ETC/ipset"
-	chmod 0644 "$ZL_ETC/ipset"
-	zl_apply_ipset_mode >/dev/null || exit 1
+	zl_lock
+	old=$(read_state "$ZL_ETC/ipset" loaded)
+	zl_apply_ipset_mode "$mode" >/dev/null || return 1
+	if ! zl_write_state "$ZL_ETC/ipset" "$mode"; then
+		zl_apply_ipset_mode "$old" >/dev/null || zl_error "не удалось восстановить список ipset"
+		return 1
+	fi
 	zl_info "режим ipset: $mode"
 	# Рестарт не нужен: nfqws2 перечитает файл по mtime.
 	zl_info "перезапуск не требуется, nfqws2 подхватит список сам"
@@ -269,6 +281,7 @@ EOF
 	esac
 
 	zl_require_root
+	zl_lock
 	zl_switch_state "$ZL_ETC/game-filter" "$mode" || return 1
 	zl_info "игровой фильтр: $mode"
 }
@@ -297,6 +310,7 @@ EOF
 	esac
 
 	zl_require_root
+	zl_lock
 	# Не restart: в режиме iptables снятие правил IPv6 зависит от того
 	# же DISABLE_IPV6, поэтому выключение через restart оставило бы их
 	# висеть.
@@ -330,6 +344,7 @@ EOF
 	esac
 
 	zl_require_root
+	zl_lock
 	if [ "$mode" = auto ]; then
 		detected=$(zl_detect_fwtype) || zl_die "Не удалось определить firewall"
 		zl_fwtype_available "$detected" || exit 1
@@ -365,6 +380,7 @@ EOF
 	esac
 
 	zl_require_root
+	zl_lock
 	if [ "$iface" != any ]; then
 		for i in $iface; do
 			ip link show "$i" >/dev/null 2>&1 \
@@ -405,20 +421,20 @@ EOF
 	zl_valid_interval "$iv" || zl_die "интервал: off либо целые часы от 6h до 24h"
 
 	zl_require_root
-	printf '%s\n' "$iv" >"$ZL_ETC/auto-restart"
-	chmod 0644 "$ZL_ETC/auto-restart"
-
+	zl_lock
 	if ! zl_manage_systemd; then
+		zl_write_state "$ZL_ETC/auto-restart" "$iv" || return 1
 		zl_info "интервал сохранён: $iv (в префиксе таймер не трогаем)"
 		return 0
 	fi
 
 	local dir="$ZL_SYSTEMD_DIR/zapret-lite-restart.timer.d"
 	if [ "$iv" = off ]; then
-		systemctl disable --now zapret-lite-restart.timer >/dev/null 2>&1 || true
+		systemctl disable --now zapret-lite-restart.timer || return 1
 		rm -f "$dir/interval.conf"
 		rmdir "$dir" 2>/dev/null || true
 		systemctl daemon-reload
+		zl_write_state "$ZL_ETC/auto-restart" off || return 1
 		zl_info "автоперезапуск выключен"
 		return 0
 	fi
@@ -426,18 +442,16 @@ EOF
 	mkdir -p "$dir"
 	# Интервал задаётся drop-in'ом, а не правкой юнита: обновление
 	# перезапишет юнит, а этот файл переживёт.
-	{
-		printf '# Создано zapret-lite. Меняйте через: zapret-lite auto-restart
-'
-		printf '[Timer]
-OnUnitActiveSec=%s
-OnBootSec=%s
-' "$iv" "$iv"
-	} >"$dir/interval.conf"
-	chmod 0644 "$dir/interval.conf"
+	# Пустое присваивание сбрасывает расписание из базового юнита.
+	zl_write_state "$dir/interval.conf" "[Timer]
+OnUnitActiveSec=
+OnActiveSec=$iv
+OnUnitActiveSec=$iv" || return 1
 
 	systemctl daemon-reload
-	if systemctl enable --now zapret-lite-restart.timer >/dev/null 2>&1; then
+	if systemctl enable zapret-lite-restart.timer &&
+	   systemctl restart zapret-lite-restart.timer; then
+		zl_write_state "$ZL_ETC/auto-restart" "$iv" || return 1
 		zl_warn "автоперезапуск включён с интервалом $iv."
 		zl_warn "Это экспериментально: перезапуск рвёт активные соединения"
 		zl_warn "и маскирует причину, вместо того чтобы её устранить."
@@ -505,7 +519,7 @@ cmd_doctor() {
 	gen=$(zl_generation_current 2>/dev/null) || gen=
 	if [ -n "$gen" ]; then
 		d_ok "текущее поколение: $gen"
-		if zl_verify_manifest "$ZL_CURRENT" >/dev/null 2>&1; then
+		if zl_verify_manifest "$ZL_CURRENT" strict >/dev/null 2>&1; then
 			d_ok "манифест поколения сходится"
 		else
 			d_bad "манифест поколения НЕ сходится: файлы изменены или повреждены"
@@ -758,19 +772,19 @@ ZL_STATE="${ZL_STATE:-$ZL_PREFIX/var/lib/zapret-lite}"
 # положите его API-адрес в $ZL_ETC/update.url, и проверка будет смотреть
 # на него.
 ZL_UPDATE_URL_DEFAULT=https://api.github.com/repos/Flowseal/zapret-discord-youtube/releases/latest
-if [ -z "${ZL_UPDATE_URL:-}" ] && [ -r "$ZL_ETC/update.url" ]; then
-	read -r ZL_UPDATE_URL <"$ZL_ETC/update.url"
-fi
-ZL_UPDATE_URL="${ZL_UPDATE_URL:-$ZL_UPDATE_URL_DEFAULT}"
-
 cmd_check_update() {
-	local have latest body
+	local have latest body url
+	url=${ZL_UPDATE_URL:-}
+	if [ -z "$url" ] && [ -f "$ZL_ETC/update.url" ]; then
+		url=$(cat "$ZL_ETC/update.url") || return 1
+	fi
+	url=${url:-$ZL_UPDATE_URL_DEFAULT}
 	have=$(zl_lock_get "$ZL_CURRENT/flowseal.lock" flowseal_version 2>/dev/null) || have=
 
 	zl_have curl || zl_die "нужен curl"
 
-	body=$(curl -sS --fail --location --max-redirs 3 --max-time 20 \
-	            "$ZL_UPDATE_URL" 2>/dev/null) || {
+	body=$(curl -q -g -sS --fail --max-filesize 1048576 --proto =https,file --proto-redir =https --location --max-redirs 3 --max-time 20 \
+	            -- "$url" 2>/dev/null) || {
 		zl_warn "не удалось проверить обновления (сеть или источник недоступны)"
 		return 0
 	}
@@ -788,11 +802,10 @@ cmd_check_update() {
 	# Результат сохраняем, если можем. Проверка обновлений - операция
 	# чтения, и запрещать её обычному пользователю только потому, что
 	# ему некуда записать отметку, было бы странно.
-	if mkdir -p "$ZL_STATE" 2>/dev/null &&
-	   printf 'checked=%s\nhave=%s\nlatest=%s\n' \
-		"$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$have" "$latest" \
-		>"$ZL_STATE/update-check" 2>/dev/null; then
-		chmod 0644 "$ZL_STATE/update-check" 2>/dev/null || true
+	if mkdir -p "$ZL_STATE" 2>/dev/null; then
+		zl_write_state "$ZL_STATE/update-check" "checked=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+have=$have
+latest=$latest" 2>/dev/null || true
 	fi
 
 	if [ "$have" = "$latest" ]; then
@@ -859,7 +872,7 @@ case "$cmd" in
 	auto-restart) cmd_auto_restart "$@" ;;
 	doctor)       cmd_doctor "$@" ;;
 	check-update) cmd_check_update "$@" ;;
-	restart)      zl_require_root; restart_service ;;
+	restart)      zl_require_root; zl_lock; restart_service ;;
 	-h|--help|help) usage ;;
 	*) zl_die "неизвестная команда: $cmd (см. --help)" ;;
 esac

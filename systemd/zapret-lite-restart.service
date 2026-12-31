@@ -5,10 +5,5 @@ Documentation=https://github.com/TheIIIrd/zapret-lite
 [Service]
 Type=oneshot
 
-# Намеренный перезапуск не должен копиться в счётчике аварий: иначе
-# несколько срабатываний подряд упрутся в ограничитель systemd.
-ExecStart=/usr/bin/systemctl reset-failed zapret2.service
-ExecStart=/usr/bin/systemctl restart zapret2.service
-
-# Здесь нужен root: перезапуск чужой службы. Sandbox неприменим, но и
-# делать эта служба больше ничего не умеет - две команды systemctl.
+# Менеджер берёт ту же блокировку, что установка и смена настроек.
+ExecStart=/usr/local/bin/zapret-lite restart

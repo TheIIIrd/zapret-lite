@@ -20,11 +20,6 @@ on:
         default: 'both'
         type: choice
         options: [release, lists, both]
-      target:
-        description: 'в какую ветку открыть PR'
-        required: false
-        default: 'unstable'
-        type: string
 
 permissions:
   contents: write
@@ -35,10 +30,10 @@ permissions:
 # проходить они должны тем же путём, через unstable и ревью.
 # Ветка должна существовать, иначе checkout упадёт.
 env:
-  TARGET_BRANCH: ${{ inputs.target || 'unstable' }}
+  TARGET_BRANCH: unstable
 
 concurrency:
-  group: flowseal-${{ inputs.target || 'unstable' }}
+  group: flowseal-unstable
   cancel-in-progress: false
 
 jobs:
@@ -53,6 +48,7 @@ jobs:
       - uses: actions/checkout@v6
         with:
           ref: ${{ env.TARGET_BRANCH }}
+          persist-credentials: false
 
       - name: Узнать последний релиз flowseal
         id: upstream
@@ -62,10 +58,12 @@ jobs:
           tag=$(gh release view --repo Flowseal/zapret-discord-youtube \
                   --json tagName -q .tagName)
           case "$tag" in
-            ''|*[!A-Za-z0-9._-]*)
+            ''|[!A-Za-z0-9]*|*[!A-Za-z0-9._-]*)
               echo "неожиданный тег: $tag" >&2; exit 1 ;;
           esac
           have=$(sed -n 's/^flowseal_version=//p' vendor/flowseal/flowseal.lock)
+          [[ "$have" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || exit 1
+          git check-ref-format "refs/heads/sync/flowseal-$tag"
           echo "tag=$tag"   >> "$GITHUB_OUTPUT"
           echo "have=$have" >> "$GITHUB_OUTPUT"
           if [ "$tag" = "$have" ]; then
@@ -100,6 +98,7 @@ jobs:
           python3 tools/vendor-sync.py "$RELEASE_DIR" "$stage/vendor" \
             --version "${{ steps.upstream.outputs.tag }}" --zapret-version "$ZVER"
           python3 tools/import-strategies.py "$RELEASE_DIR" "$stage/strategies"
+          python3 tools/check-lists.py "$stage/vendor/flowseal/lists"
           (cd "$stage/vendor/flowseal" && sha256sum -c MANIFEST.sha256)
           mv vendor/flowseal "$stage/old-vendor"
           mv strategies "$stage/old-strategies"
@@ -138,6 +137,9 @@ jobs:
         uses: peter-evans/create-pull-request@v8
         with:
           base: ${{ env.TARGET_BRANCH }}
+          add-paths: |
+            strategies/
+            vendor/flowseal/
           branch: sync/flowseal-${{ steps.upstream.outputs.tag }}
           title: 'sync: flowseal ${{ steps.upstream.outputs.tag }}'
           body: ${{ steps.summary.outputs.body }}
@@ -163,24 +165,28 @@ jobs:
       - uses: actions/checkout@v6
         with:
           ref: ${{ env.TARGET_BRANCH }}
+          persist-credentials: false
 
       - name: Обновить ipset-all и хостлисты из main
+        id: lists
+        shell: bash
         run: |
           commit=$(git ls-remote https://github.com/Flowseal/zapret-discord-youtube.git refs/heads/main | cut -f1)
           [[ "$commit" =~ ^[0-9a-f]{40}$ ]] || exit 1
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
           base=https://raw.githubusercontent.com/Flowseal/zapret-discord-youtube/$commit
           tmp=$(mktemp -d)
           # ipset-service.txt - тот же файл, что в релизе лежит как
           # ipset-all.txt.backup, но обновляется независимо от релизов.
-          curl -sS --fail --max-time 60 \
+          curl -fsS --retry 3 --max-time 60 --max-filesize 8388608 \
             "$base/.service/ipset-service.txt" \
             -o "$tmp/ipset-all.full.txt"
           for f in list-general.txt list-google.txt list-exclude.txt \
                    ipset-exclude.txt; do
-            curl -sS --fail --max-time 60 "$base/lists/$f" -o "$tmp/$f"
+            curl -fsS --retry 3 --max-time 60 --max-filesize 8388608 "$base/lists/$f" -o "$tmp/$f"
           done
+          python3 tools/check-lists.py "$tmp"
           for f in "$tmp"/*.txt; do
-            test -s "$f"
             sed 's/\r$//' "$f" > "vendor/flowseal/lists/${f##*/}"
           done
           # Манифест пересчитывается: он и есть то, что проверяет установщик.
@@ -188,15 +194,21 @@ jobs:
           find . -type f ! -name MANIFEST.sha256 -printf '%P\n' | sort \
             | xargs sha256sum > ../m.tmp
           mv ../m.tmp MANIFEST.sha256
+          sha256sum --quiet --strict -c MANIFEST.sha256
 
       - name: Открыть Pull Request
         uses: peter-evans/create-pull-request@v8
         with:
           base: ${{ env.TARGET_BRANCH }}
+          add-paths: |
+            vendor/flowseal/lists/
+            vendor/flowseal/MANIFEST.sha256
           branch: sync/flowseal-lists
           title: 'sync: списки flowseal'
           body: |
             Обновление хостлистов и ipset-all из main у flowseal.
+
+            https://github.com/Flowseal/zapret-discord-youtube/commit/${{ steps.lists.outputs.commit }}
 
             Только данные: стратегии и фейковые пейлоады не затронуты.
             Если изменений нет, PR не создаётся.

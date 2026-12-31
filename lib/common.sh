@@ -38,6 +38,25 @@ zl_die() {
 
 # --- проверки ---------------------------------------------------------
 
+# A prefix must never resolve to the live root, even for uninstall.
+case "$ZL_PREFIX" in
+	"") ;;
+	*[!A-Za-z0-9_./-]*|*/../*|*/..|[!/]*) zl_die "Недопустимый ZL_PREFIX" ;;
+	/*) resolved=$(readlink -m "$ZL_PREFIX") && [ "$resolved" != / ] ||
+		zl_die "Недопустимый ZL_PREFIX" ;;
+esac
+
+zl_lock() {
+	zl_have flock || zl_die "нужен flock (util-linux)"
+	if [ -n "$ZL_PREFIX" ]; then
+		mkdir -p "$ZL_PREFIX"
+		exec 9<"$ZL_PREFIX"
+	else
+		exec 9>>/run/zapret-lite.lock
+	fi
+	flock -n 9 || zl_die "другая операция zapret-lite уже выполняется"
+}
+
 # shellcheck disable=SC2120  # аргументы необязательны
 zl_require_root() {
 	[ "$(id -u)" = 0 ] && return 0
@@ -69,47 +88,25 @@ zl_sha256() {
 # замечает, а подброшенная strategies/evil.conf - это shell-код, который
 # прекрасно выберется через zapret-lite use. Для vendor-каталога строгий
 # режим не нужен: он целиком пересоздаётся синхронизацией.
-zl_verify_manifest() {
-	# $1 - каталог, $2 - "strict" или пусто
-	local dir rc listed present extra
-	dir="$1"
-	rc=0
-
-	[ -r "$dir/MANIFEST.sha256" ] || {
-		zl_error "нет $dir/MANIFEST.sha256"
-		return 2
-	}
-
-	( cd "$dir" && sha256sum --quiet -c MANIFEST.sha256 ) || rc=1
-
-	[ "${2:-}" = strict ] || return $rc
-
-	listed="$(mktemp)"
-	present="$(mktemp)"
-	sed 's/^[0-9a-f]*  //' "$dir/MANIFEST.sha256" | sort >"$listed"
-	# Каталоги, которых в релизном комплекте не бывает. При установке из
-	# дерева репозитория они есть и лишними не считаются.
-	# Список исключений обязан совпадать со SKIP_DIRS в
-	# tools/make-package-manifest.py, причём и по глубине: там пропуск
-	# работает на любом уровне вложенности, значит и здесь тоже.
-	# Когда правила разошлись, файлы zapret2/.github/* попали в проверку,
-	# но не в манифест, и установка обрывалась на "лишних файлах".
-	( cd "$dir" && find . -type f \
-	    ! -path '*/.git/*' ! -path '*/.github/*' ! -path '*/tests/*' \
-	    ! -path '*/dist/*' ! -name '*.pyc' ! -path '*/__pycache__/*' \
-	    ! -name MANIFEST.sha256 -printf '%P\n' ) | sort >"$present"
-
-	extra="$(comm -13 "$listed" "$present")"
-	rm -f "$listed" "$present"
-
-	if [ -n "$extra" ]; then
-		printf '%s\n' "$extra" | while IFS= read -r f; do
-			[ -n "$f" ] && zl_error "лишний файл в комплекте: $f"
-		done
-		rc=1
+zl_verify_manifest() (
+	cd "$1" || exit 1
+	[ -r MANIFEST.sha256 ] || { zl_error "нет $1/MANIFEST.sha256"; exit 2; }
+	if [ "${2:-}" = strict ]; then
+		bad=$(find . ! -type d ! -type f -print -quit) || exit 1
+		[ -z "$bad" ] || { zl_error "недопустимый файл: $bad"; exit 1; }
+		tmp=$(mktemp -d) || exit 1
+		trap 'rm -rf "$tmp"' EXIT
+		sed 's/^[0-9a-f]*  //' MANIFEST.sha256 >"$tmp/names" || exit 1
+		find . -type f ! -path '*/.git/*' ! -path '*/.github/*' ! -path '*/tests/*' \
+		    ! -path '*/dist/*' ! -path '*/__pycache__/*' ! -path './MANIFEST.sha256' \
+		    -printf '%P\n' >"$tmp/files" || exit 1
+		sort "$tmp/names" >"$tmp/listed" || exit 1
+		sort "$tmp/files" >"$tmp/present" || exit 1
+		extra=$(comm -13 "$tmp/listed" "$tmp/present") || exit 1
+		[ -z "$extra" ] || { zl_error "лишний файл в комплекте: $extra"; exit 1; }
 	fi
-	return $rc
-}
+	sha256sum --quiet --strict -c MANIFEST.sha256
+)
 
 # Доступен ли путь на запись кому-то кроме владельца.
 #
@@ -228,6 +225,17 @@ zl_install_hint() {
 	fi
 }
 
+zl_write_state() (
+	tmp=$(mktemp "$1.XXXXXX") || exit 1
+	trap 'rm -f "$tmp"' EXIT
+	printf '%s\n' "$2" >"$tmp" && chmod 0644 "$tmp" && mv -fT "$tmp" "$1"
+)
+
+zl_start() {
+	systemctl reset-failed zapret2 >/dev/null 2>&1 || true
+	systemctl start zapret2
+}
+
 # Меняет переключатель, влияющий на СОСТАВ правил firewall.
 #
 # Обычный restart здесь не годится: ExecStop читает конфиг заново, уже с
@@ -242,47 +250,29 @@ zl_install_hint() {
 #
 # Поэтому: остановить старым конфигом, записать, запустить новым.
 zl_switch_state() {
-	# $1 - файл состояния, $2 - новое значение
-	local file="$1" value="$2" was_active=0 old=''
-
-	[ -r "$file" ] && read -r old <"$file"
-
+	local file="$1" value="$2" was_active=0 old='' existed=0
+	if [ -e "$file" ]; then
+		[ -f "$file" ] && [ ! -L "$file" ] && old=$(cat "$file") || return 1
+		existed=1
+	fi
 	if zl_manage_systemd && systemctl is-active --quiet zapret2 2>/dev/null; then
 		was_active=1
-		systemctl stop zapret2 \
-			|| zl_die "не удалось остановить службу; значение не изменено"
+		systemctl stop zapret2 || zl_die "не удалось остановить службу; значение не изменено"
 	fi
-
-	printf '%s\n' "$value" >"$file"
-	chmod 0644 "$file"
-
-	[ "$was_active" = 1 ] || return 0
-
-	# Намеренная остановка и запуск не должны копиться в счётчике
-	# аварийных перезапусков: иначе несколько переключений подряд
-	# упираются в start-limit-hit, хотя ничего не ломалось.
-	systemctl reset-failed zapret2 >/dev/null 2>&1 || true
-	if systemctl start zapret2; then
+	if ! zl_write_state "$file" "$value"; then
+		zl_error "не удалось записать $file"
+	elif [ "$was_active" = 0 ] || zl_start; then
 		return 0
-	fi
-
-	# Служба не поднялась с новым значением. Оставлять человека без
-	# работающего обхода из-за опечатки нельзя: возвращаем прежнее.
-	# Так, например, "wan-iface ens32" вместо "ens33" перестаёт быть
-	# необратимой ошибкой.
-	zl_error "служба не запустилась с новым значением '$value'."
-	if [ -n "$old" ]; then
-		printf '%s\n' "$old" >"$file"
-		chmod 0644 "$file"
-		systemctl reset-failed zapret2 >/dev/null 2>&1 || true
-		if systemctl start zapret2; then
-			zl_error "значение возвращено к '$old', служба работает."
-		else
-			zl_error "возврат к '$old' тоже не помог."
-			zl_error "Смотрите: journalctl -u zapret2 -n 50"
-		fi
 	else
-		zl_error "Смотрите: journalctl -u zapret2 -n 50"
+		zl_error "служба не запустилась с новым значением '$value'."
+		if [ "$existed" = 1 ]; then
+			zl_write_state "$file" "$old" || zl_die "не удалось восстановить $file"
+		else
+			rm -f "$file" || return 1
+		fi
+	fi
+	if [ "$was_active" = 1 ]; then
+		zl_start || zl_error "не удалось запустить службу со старыми настройками"
 	fi
 	return 1
 }
@@ -435,7 +425,7 @@ zl_generation_switch() {
 		zl_error "нет поколения $1"
 		return 1
 	}
-	zl_verify_manifest "$target" || {
+	zl_verify_manifest "$target" strict || {
 		zl_error "поколение $1 повреждено, переключение отменено"
 		return 1
 	}
@@ -444,12 +434,12 @@ zl_generation_switch() {
 
 	# Симлинк создаётся рядом и переезжает через rename: current в любой
 	# момент указывает либо на старое, либо на новое, но никогда никуда.
-	ln -sfn "$target" "$ZL_CURRENT.new"
-	mv -T "$ZL_CURRENT.new" "$ZL_CURRENT"
+	ln -sfn "$target" "$ZL_CURRENT.new" || return 1
+	mv -T "$ZL_CURRENT.new" "$ZL_CURRENT" || return 1
 
 	if [ -n "$old" ] && [ "$old" != "$1" ]; then
-		ln -sfn "$ZL_VERSIONS/$old" "$ZL_PREVIOUS.new"
-		mv -T "$ZL_PREVIOUS.new" "$ZL_PREVIOUS"
+		ln -sfn "$ZL_VERSIONS/$old" "$ZL_PREVIOUS.new" || return 1
+		mv -T "$ZL_PREVIOUS.new" "$ZL_PREVIOUS" || return 1
 	fi
 	return 0
 }
@@ -463,6 +453,7 @@ zl_generation_prune() {
 	all=$(zl_generation_list | sort -r)
 	n=0
 	for g in $all; do
+		zl_valid_name "$g" || continue
 		n=$((n + 1))
 		[ "$n" -le "$keep" ] && continue
 		[ "$g" = "$cur" ] && continue
@@ -478,33 +469,24 @@ zl_generation_prune() {
 # перематериализовать после каждого переключения. Иначе после отката
 # останется список от версии, от которой откатились.
 
-zl_apply_ipset_mode() {
-	local mode src dst tmp
+zl_apply_ipset_mode() (
 	dst="$ZL_ETC/lists/ipset-all.txt"
 	src="$ZL_CURRENT/lists/ipset-all.full.txt"
-
-	if [ -r "$ZL_ETC/ipset" ]; then
-		read -r mode <"$ZL_ETC/ipset"
-	else
-		mode=loaded
+	mode=${1:-loaded}
+	if [ $# -eq 0 ] && [ -e "$ZL_ETC/ipset" ]; then
+		mode=$(cat "$ZL_ETC/ipset") || exit 1
 	fi
-
-	# Запись атомарная. nfqws2 перечитывает список по mtime (ipset.c:193)
-	# и вполне может прочитать файл на середине записи полумегабайта.
-	tmp="$dst.tmp.$$"
+	tmp=$(mktemp "$dst.XXXXXX") || exit 1
+	trap 'rm -f "$tmp"' EXIT
 	case "$mode" in
-		loaded)
-			[ -r "$src" ] || { zl_error "нет $src"; return 1; }
-			cp -f "$src" "$tmp"
-			;;
-		none)  echo '203.0.113.113/32' >"$tmp" ;;
-		any)   : >"$tmp" ;;
-		*)     zl_error "неизвестный режим ipset: $mode"; return 1 ;;
+		loaded) cat "$src" >"$tmp" || exit 1 ;;
+		none)   echo '203.0.113.113/32' >"$tmp" || exit 1 ;;
+		any)    : ;;
+		*) zl_error "неизвестный режим ipset: $mode"; exit 1 ;;
 	esac
-	chmod 0644 "$tmp"
-	mv -f "$tmp" "$dst"
+	chmod 0644 "$tmp" && mv -fT "$tmp" "$dst" || exit 1
 	printf '%s\n' "$mode"
-}
+)
 
 # --- защита ручных правок ---------------------------------------------
 
@@ -528,7 +510,7 @@ zl_write_shim() {
 	if ! zl_shim_is_ours; then
 		if [ "${ZL_FORCE:-0}" = 1 ]; then
 			zl_warn "$cfg изменён вручную, перезаписываю (--force)"
-			cp -f "$cfg" "$cfg.zapret-lite-backup"
+			cp --remove-destination "$cfg" "$cfg.zapret-lite-backup" || return 1
 			zl_info "старая версия сохранена: $cfg.zapret-lite-backup"
 		else
 			zl_error "$cfg изменён вручную или создан не нами."
@@ -538,7 +520,7 @@ zl_write_shim() {
 		fi
 	fi
 
-	install -m 0644 "$1" "$cfg"
+	install -m 0644 "$1" "$cfg" || return 1
 	mkdir -p "$(dirname "$ZL_SHIM_HASH_FILE")"
 	zl_sha256 "$cfg" >"$ZL_SHIM_HASH_FILE"
 	chmod 0644 "$ZL_SHIM_HASH_FILE"

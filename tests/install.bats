@@ -131,7 +131,7 @@ setup() {
 	grep -q "мой.домен" "$ZL_PREFIX/etc/zapret-lite/lists/list-general-user.txt"
 }
 
-@test "откат предупреждает, если стратегии нет в старом поколении" {
+@test "откат отклоняется, если стратегии нет в старом поколении" {
 	# general-alt13 появилась только в 1.10.2
 	build_pkg "$PKG_B" 1.10.2 72.13
 	install_pkg "$PKG_A"
@@ -139,6 +139,8 @@ setup() {
 	zl use general-alt13
 
 	run zl rollback
+	[ "$status" -ne 0 ]
+	[ -f "$ZL_PREFIX/opt/zapret-lite/current/strategies/general-alt13.conf" ]
 	[[ "$output" == *"general-alt13"* ]]
 	[[ "$output" == *"нет в поколении"* ]]
 }
@@ -148,7 +150,7 @@ setup() {
 	install_pkg "$PKG_A"
 	install_pkg "$PKG_B"
 	zl use general-alt13
-	zl rollback || true
+	rm "$ZL_PREFIX/opt/zapret-lite/current/strategies/general-alt13.conf"
 
 	run load_config 'echo "enable=$NFQWS2_ENABLE"'
 	[[ "$output" == *"enable=0"* ]]
