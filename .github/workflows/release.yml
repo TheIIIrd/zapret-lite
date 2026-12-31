@@ -1,58 +1,87 @@
 name: release
 
-# Собирает самодостаточный архив: наши скрипты, данные flowseal и
-# бинарники zapret2 под три архитектуры.
-#
-# Самодостаточность здесь не про удобство. github.com вполне может
-# оказаться заблокирован ровно у того, кому нужен обход, и установщик,
-# который на середине лезет в сеть за zapret2, встанет именно там, где
-# должен был помочь.
-
 on:
   push:
     tags: ['v*']
   workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Новый тег vX.Y.Z или vX.Y.Z-rcN. Пусто — только артефакт'
+        type: string
+        required: false
+      description:
+        description: 'Краткое описание (для публикации обязательно)'
+        type: string
+        required: false
 
 permissions:
-  contents: write
+  contents: read
+
+concurrency:
+  group: release-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
 
 jobs:
-  build:
+  plan:
+    if: github.event.deleted != true && github.event.forced != true
     runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.plan.outputs.tag }}
+    steps:
+      - id: plan
+        env:
+          TAG: ${{ inputs.tag }}
+          NOTES: ${{ inputs.description }}
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+            TAG=$GITHUB_REF_NAME
+          elif [[ -z "$TAG" ]]; then
+            [[ -z "$NOTES" ]] || { echo "::error::Укажите тег"; exit 1; }
+            exit 0
+          else
+            [[ "$GITHUB_REF" == refs/heads/main ]] || { echo "::error::Выберите main"; exit 1; }
+            [[ "$NOTES" =~ [^[:space:]] ]] || { echo "::error::Нужно описание"; exit 1; }
+          fi
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[a-zA-Z0-9]+([.-][a-zA-Z0-9]+)*)?$ ]] ||
+            { echo "::error::Нужен тег vX.Y.Z или vX.Y.Z-rcN"; exit 1; }
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            refs=$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/$TAG")
+            jq -e --arg ref "refs/tags/$TAG" 'all(.[]; .ref != $ref)' <<<"$refs" >/dev/null ||
+              { echo "::error::Тег уже существует"; exit 1; }
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+
+  ci:
+    needs: plan
+    uses: ./.github/workflows/ci.yml
+
+  build:
+    needs: [plan, ci]
+    runs-on: ubuntu-latest
+    env:
+      TAG: ${{ needs.plan.outputs.tag }}
+    outputs:
+      artifact: ${{ steps.upload.outputs.artifact-id }}
+      engine: ${{ steps.package.outputs.engine }}
     steps:
       - uses: actions/checkout@v6
         with:
-          # Нужна полная история: иначе не проверить, откуда тег.
-          fetch-depth: 0
-
-      - name: Тег стоит на коммите из main
-        # Тег можно поставить на что угодно, в том числе на коммит из
-        # unstable, который ещё не прошёл ревью. Публиковать такое как
-        # релиз нельзя, а заметить постфактум трудно.
-        if: github.ref_type == 'tag'
-        run: |
-          git fetch --quiet origin main:refs/remotes/origin/main
-          if git merge-base --is-ancestor HEAD origin/main; then
-            echo "тег $GITHUB_REF_NAME указывает на коммит из main"
-          else
-            echo "::error::тег $GITHUB_REF_NAME не входит в main."
-            echo "::error::Сначала влейте изменения в main, потом ставьте тег."
-            exit 1
-          fi
+          persist-credentials: false
 
       - name: Собрать проверенный комплект
+        id: package
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y nftables
-          if [ "$GITHUB_REF_TYPE" = tag ]; then
-            [[ "$GITHUB_REF_NAME" =~ ^v[0-9][a-zA-Z0-9._-]*$ ]] || exit 1
-            NAME="zapret-lite-${GITHUB_REF_NAME#v}"
-          else
+          NAME="zapret-lite-${TAG#v}"
+          if [[ -z "$TAG" ]]; then
             NAME="zapret-lite-$(date -u +%Y%m%d)-${GITHUB_SHA:0:7}"
           fi
           mkdir -p dist
           sh tools/build-package.sh "$PWD/dist/$NAME"
-          sed -n 's/^zapret_version=/ZAPRET_VER=/p' vendor/zapret/zapret.lock >> "$GITHUB_ENV"
+          sed -n 's/^zapret_version=/engine=/p' vendor/zapret/zapret.lock >> "$GITHUB_OUTPUT"
           ( cd dist && tar -czf "$NAME.tar.gz" "$NAME" )
           ( cd dist && sha256sum "$NAME.tar.gz" > "$NAME.tar.gz.sha256" )
           echo "NAME=$NAME" >> "$GITHUB_ENV"
@@ -71,6 +100,7 @@ jobs:
 
           # Конфиг обязан читаться тем же шеллом, что и на целевой
           # машине, и все пути в нём - существовать.
+          # shellcheck disable=SC2016
           dash -c '
             . /tmp/testroot/opt/zapret2/config
             [ "$NFQWS2_ENABLE" = 1 ] || exit 1
@@ -98,56 +128,91 @@ jobs:
           fi
           echo "установка, диагностика и удаление прошли на собранном архиве"
 
-      # Запуск по кнопке даёт артефакт, а не релиз: собрать и проверить
-      # комплект нужно уметь, не публикуя его.
-      - name: Выложить артефакт (запуск по кнопке)
-        if: github.ref_type != 'tag'
-        uses: actions/upload-artifact@v6
+      - uses: actions/upload-artifact@v6
+        id: upload
         with:
-          name: ${{ env.NAME }}
+          name: ${{ env.NAME }}-${{ github.run_attempt }}
           path: |
             dist/${{ env.NAME }}.tar.gz
             dist/${{ env.NAME }}.tar.gz.sha256
+          if-no-files-found: error
           retention-days: 14
 
-      - name: Опубликовать релиз (только по тегу)
-        if: github.ref_type == 'tag'
-        uses: softprops/action-gh-release@v2
+  publish:
+    needs: [plan, build]
+    if: needs.plan.outputs.tag != ''
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v7
         with:
-          # Тег с дефисом (v0.1.0-rc1, v0.2.0-beta) публикуется как
-          # предварительный: он не становится "latest" и не подсовывается
-          # тем, кто просто зашёл за свежей версией.
-          prerelease: ${{ contains(github.ref_name, '-') }}
-          files: |
-            dist/${{ env.NAME }}.tar.gz
-            dist/${{ env.NAME }}.tar.gz.sha256
-          body: |
-            Самодостаточный комплект: zapret2 ${{ env.ZAPRET_VER }},
-            стратегии и списки flowseal, установщик и менеджер.
-            Бинарники Linux внутри, сеть при установке не нужна.
+          artifact-ids: ${{ needs.build.outputs.artifact }}
+          merge-multiple: true
+      - name: Проверить версию и опубликовать проверенный архив
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.plan.outputs.tag }}
+          NOTES: ${{ inputs.description }}
+          ENGINE: ${{ needs.build.outputs.engine }}
+        shell: bash
+        run: |
+          NAME="zapret-lite-${TAG#v}"
+          sha256sum --check "$NAME.tar.gz.sha256"
+          api="repos/$GITHUB_REPOSITORY"
+          releases=$(gh api --paginate "$api/releases?per_page=100" --jq '.[].tag_name')
+          if grep -Fxq "$TAG" <<<"$releases"; then
+            echo "::error::Релиз или черновик уже существует"
+            exit 1
+          fi
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            head=$(gh api "$api/git/ref/heads/main" --jq .object.sha)
+            [[ "$head" == "$GITHUB_SHA" ]] || { echo "::error::main изменился"; exit 1; }
+            # POST создаёт только новый ref. Существующий тег не перемещаем.
+            gh api -X POST "$api/git/refs" -f ref="refs/tags/$TAG" -f sha="$GITHUB_SHA" --silent
+          else
+            status=$(gh api "$api/compare/$GITHUB_SHA...main" --jq .status)
+            [[ "$status" == identical || "$status" == ahead ]] ||
+              { echo "::error::Коммит тега не входит в main"; exit 1; }
+          fi
+          actual=$(gh api "$api/commits/refs/tags/$TAG" --jq .sha)
+          [[ "$actual" == "$GITHUB_SHA" ]] || { echo "::error::Тег изменился"; exit 1; }
+          flags=()
+          if [[ "$TAG" == *-* ]]; then flags+=(--prerelease); fi
+          {
+            if [[ -n "$NOTES" ]]; then printf '%s\n\n' "$NOTES"; fi
+            cat <<EOF
+          Самодостаточный комплект: zapret2 $ENGINE,
+          стратегии и списки flowseal, установщик и менеджер.
+          Бинарники Linux внутри, сеть при установке не нужна.
 
-            ## Установка
+          ## Установка
 
-                tar -xzf ${{ env.NAME }}.tar.gz
-                cd ${{ env.NAME }}
-                sudo ./install.sh
+              tar -xzf $NAME.tar.gz
+              cd $NAME
+              sudo ./install.sh
 
-            Если у машины есть глобальный IPv6, добавьте `--ipv6`.
-            Проверить: `ip -6 addr show scope global`.
+          Если у машины есть глобальный IPv6, добавьте \`--ipv6\`.
+          Проверить: \`ip -6 addr show scope global\`.
 
-            ## Проверка скачанного
+          ## Проверка скачанного
 
-                sha256sum -c ${{ env.NAME }}.tar.gz.sha256
+              sha256sum -c $NAME.tar.gz.sha256
 
-            Контрольная сумма подтверждает, что архив скачался целиком.
-            Подлинность она не доказывает: криптографической подписи у
-            проекта пока нет, единственный якорь доверия — HTTPS и эта
-            страница релизов.
+          Контрольная сумма подтверждает, что архив скачался целиком.
+          Подлинность она не доказывает: криптографической подписи у
+          проекта пока нет, единственный якорь доверия — HTTPS и эта
+          страница релизов.
 
-            ## Дальше
+          ## Дальше
 
-            С zapret1 сначала удалите старый комплект по README.
-            Для zapret2 обновление с сохранением настроек — тот же `install.sh` из
-            нового комплекта. Вернуться к прежнему состоянию —
-            `zapret-lite rollback`. Если что-то не работает —
-            `zapret-lite doctor`.
+          С zapret1 сначала удалите старый комплект по README.
+          Для zapret2 обновление с сохранением настроек — тот же \`install.sh\` из
+          нового комплекта. Вернуться к прежнему состоянию —
+          \`zapret-lite rollback\`. Если что-то не работает —
+          \`zapret-lite doctor\`.
+          EOF
+          } > release.md
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag \
+            --title "$TAG" --notes-file release.md "${flags[@]}" \
+            "$NAME.tar.gz" "$NAME.tar.gz.sha256"
