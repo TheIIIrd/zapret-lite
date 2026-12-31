@@ -254,12 +254,12 @@ convert() {
 	local d="$BATS_TEST_TMPDIR/check" bad
 	cp -R "$REPO/vendor/flowseal/lists" "$d"
 	python3 "$REPO/tools/check-lists.py" "$d"
-	for bad in '' '# empty' '<html>' '203.0.113.113/32' '::/0' '1.2.3.4/33'; do
+	for bad in '' '# empty' '<html>' '203.0.113.113/32' '203.0.113.113' $'203.0.113.113/32\n203.0.113.113/32' '::/0' '1.2.3.4/33'; do
 		printf '%s\n' "$bad" >"$d/ipset-all.full.txt"
 		run python3 "$REPO/tools/check-lists.py" "$d"
 		[ "$status" -ne 0 ]
 	done
-	printf '192.0.2.0/24\r\n' >"$d/ipset-all.full.txt"
+	printf '# 203.0.113.113/32\r\n192.0.2.0/24\r\n' >"$d/ipset-all.full.txt"
 	printf '^example.org\r\n' >"$d/list-general.txt"
 	python3 "$REPO/tools/check-lists.py" "$d"
 	printf '<html>error</html>\n' >"$d/list-general.txt"
